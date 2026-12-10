@@ -51,6 +51,13 @@ GPU, give its tracking issue a 👍 or write in
 [Discussions](https://github.com/tiann/iDroid/discussions/categories/ideas), rather than opening
 an issue.
 
+## Home Screen widgets
+
+The Files widget showed empty placeholders on the tested iOS 27.2.1 root.
+An on-device trial enabling the widget service left the Files placeholders
+empty and triggered repeated World Clock widget crashes. The installed
+build uses the previous launch policy.
+
 ## The signing key
 
 The project's signing key stays private: any APK signed with it installs as an update over the
