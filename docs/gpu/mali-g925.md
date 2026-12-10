@@ -73,3 +73,9 @@ return the buffer asynchronously. Both mixed-version app and host pairs still
 displayed and scrolled. Two alternating runs measured 78.0 and 87.0 FPS before
 the change and 80.0 and 82.2 FPS after it. The device reached thermal limits in
 these runs and the results give no evidence of a presentation-rate gain.
+
+Leaving the panel for the Android Home Screen can remove its SurfaceControl layer
+while images are still pending. The app now reports releases after the removal
+transaction completes. On Vivo, the GPU host observed one or two pending images
+when the layer disappeared, then received their releases while the panel was
+still hidden. Returning to the panel resumed presentation.

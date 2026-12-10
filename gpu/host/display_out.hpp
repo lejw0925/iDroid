@@ -200,11 +200,16 @@ class DisplayOut {
             fence = -1;
             held_.erase(it);
             ++released_;
+            if (!showing_ && held_.empty()) say_("the display: pending images returned after the layer was removed");
           }
         } else if (p.magic == kDisplayShowing) {
           const bool showing = p.a != 0;
-          if (showing != showing_) say_("the display: the app %s", showing ? "shows it" : "has no surface");
-          if (!showing) forget_link();  // (its buffers stay known to it, but cost little to send again)
+          if (showing != showing_) {
+            if (showing) say_("the display: the app shows it");
+            else say_("the display: the app has no surface (%zu images held)", held_.size());
+          }
+          // A current app still reports releases for the layer that it just removed.
+          if (!showing && !(p.b & kDisplayReleaseAfterHide)) forget_link();
           showing_ = showing;
         }
         if (fence >= 0) close(fence);

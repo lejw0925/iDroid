@@ -21,8 +21,9 @@
 // App to host:
 //   released:  'IDRL', sequence. With a sync fence, the host may reuse the buffer once that
 //              fence signals. Without one, the buffer is ready for reuse now.
-//   showing:   'IDSH', 1 or 0. Whether the app has a surface to show frames on: sent as the
-//              link begins and at each change. While it has none the host sends no frame.
+//   showing:   'IDSH', 1 or 0, flags. Whether the app has a surface to show frames on: sent as
+//              the link begins and at each change. While it has none the host sends no frame.
+//              Bit 0 means the app returns pending frames even after removing its layer.
 //
 // Plain C, so the app's native side, the relay and the host all include it.
 #pragma once
@@ -41,6 +42,7 @@ enum {
   kDisplayShowing = 0x48534449,   // 'IDSH'
   kDisplayAcquireFence = 1,
   kDisplayAcceptReleaseFence = 2,
+  kDisplayReleaseAfterHide = 1,
 };
 
 struct DisplayPacket {

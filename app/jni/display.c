@@ -58,6 +58,7 @@ static int g_client = -1;                     // the host's connection
 static uint32_t g_generation;                 // of g_client
 static int g_on_screen;                       // a frame of this client's is the layer's buffer
 static uint32_t g_on_screen_seq;
+static int g_on_screen_accepts_fence;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static struct Buffer g_buffers[kBuffers];
 static int g_started;
@@ -86,23 +87,22 @@ static void send_released(int fd, uint32_t seq, int fence) {
 
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
-  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, 0, 0, 0};
+  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, kDisplayReleaseAfterHide, 0, 0};
   send(g_client, &p, sizeof p, MSG_NOSIGNAL);
 }
 
-// A transaction's end: the frame it replaced is off the screen once its release fence
+// A transaction's end: the frame it replaced or removed is off the screen once its release fence
 // signals. The context is the frame replaced.
 struct Shown {
   uint32_t generation;
   uint32_t replaced_seq;
-  int replaced;
   int accepts_fence;
   struct Layer* layer;  // held
 };
 
 static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   struct Shown* shown = context;
-  int fence = shown->replaced ? ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control) : -1;
+  int fence = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, shown->layer->control);
   int released = 1;
   if (fence >= 0 && !shown->accepts_fence) {
     struct pollfd p = {fence, POLLIN, 0};
@@ -114,12 +114,21 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
     fence = -1;
   }
   pthread_mutex_lock(&g_lock);
-  if (shown->replaced && released && shown->generation == g_generation && g_client >= 0)
+  if (released && shown->generation == g_generation && g_client >= 0)
     send_released(g_client, shown->replaced_seq, fence);
   if (fence >= 0) close(fence);
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
   free(shown);
+}
+
+// The transaction replaces or removes the layer's current buffer (g_lock held).
+static void release_on_complete(ASurfaceTransaction* t) {
+  if (!g_on_screen) return;
+  struct Shown* shown = malloc(sizeof *shown);
+  *shown = (struct Shown){g_generation, g_on_screen_seq, g_on_screen_accepts_fence, g_layer};
+  ++g_layer->holds;
+  ASurfaceTransaction_setOnComplete(t, shown, on_complete);
 }
 
 // Shows or hides the layer, and how much (g_lock held, g_layer there).
@@ -145,16 +154,10 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
     if (g_width > 0 && g_height > 0)
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
-    struct Shown* shown = calloc(1, sizeof *shown);
-    shown->generation = g_generation;
-    shown->replaced = g_on_screen;
-    shown->replaced_seq = g_on_screen_seq;
-    shown->accepts_fence = accepts_fence;
-    shown->layer = g_layer;
-    ++g_layer->holds;
-    ASurfaceTransaction_setOnComplete(t, shown, on_complete);
+    release_on_complete(t);
     g_on_screen = 1;
     g_on_screen_seq = seq;
+    g_on_screen_accepts_fence = accepts_fence;
     g_frame_width = width, g_frame_height = height;
   }
   set_shown(t);
@@ -257,7 +260,14 @@ static void* listen_main(void* arg) {
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface) {
   (void)cls;
   pthread_mutex_lock(&g_lock);
-  if (g_layer) layer_drop(g_layer);
+  if (g_layer) {
+    ASurfaceTransaction* t = ASurfaceTransaction_create();
+    ASurfaceTransaction_reparent(t, g_layer->control, NULL);
+    release_on_complete(t);
+    ASurfaceTransaction_apply(t);
+    ASurfaceTransaction_delete(t);
+    layer_drop(g_layer);
+  }
   if (g_window) ANativeWindow_release(g_window);
   g_layer = NULL;
   g_window = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
@@ -268,8 +278,6 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     g_layer->holds = 1;
   }
   g_rate_set = 0;  // a new layer has no rate yet
-  // The frame that was on the old layer went with it.
-  if (g_on_screen && g_client >= 0) send_released(g_client, g_on_screen_seq, -1);
   g_on_screen = 0;
   send_showing();
   if (!g_started) {
