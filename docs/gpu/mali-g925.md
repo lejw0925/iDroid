@@ -183,3 +183,7 @@ The installed build with per-client notifications averaged 110.6 FPS over
 was 16.6 ms and the longest was 33.2 ms. CPU/GPU temperature went from 83.3 °C
 to 95.5 °C, and the thermal HAL reported throttling at the end. The Android
 crash log contained no entries from the test.
+
+A repeat starting at 58.3 °C averaged 112.2 FPS over 121.3 seconds, with the
+same 16.6 ms 95th-percentile interval and a 33.3 ms maximum. The device ended
+at 95.2 °C with throttling. The Android crash log was empty for this run as well.
