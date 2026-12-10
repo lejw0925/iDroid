@@ -228,3 +228,38 @@ showed about 2.11 GB/s of writable-buffer comparisons and 2.47 MB/s of bytes
 copied into GPU buffers. The library reported 7.3 ms median and 10.0 ms
 99th-percentile GPU time per frame. The decoder was the host library's largest
 CPU consumer in the same interval.
+
+## Importing GPU buffer memory on Android
+
+On the Vivo V2419A with its Android 15 Mali r49p1 driver, Vulkan offers no
+`VK_EXT_external_memory_host`, and the kernel has no `/dev/udmabuf`. The
+desktop Linux import cannot turn the iDroid region's existing memfd pages
+into a Vulkan buffer on this device.
+
+An Android APK running in the `untrusted_app_32` SELinux domain allocated
+64 KiB `AHardwareBuffer` BLOBs with `GPU_DATA_BUFFER` and each of the
+frequent and infrequent CPU read/write usage pairs. For each BLOB, the CPU
+wrote a value under `AHardwareBuffer_lock`, then unlocked it. A Vulkan
+transfer copied that value and filled a separate offset. After queue
+completion and a second lock, the CPU read both expected values.
+
+For either usage pair, `vkGetAndroidHardwareBufferPropertiesANDROID` returned
+memory-type mask `0x2`. The storage/transfer buffer's requirements allowed
+`0x3`, leaving only type 1 for the import. Type 1 is device-local, host-visible
+and host-cached, without `HOST_COHERENT`. The driver's coherent type 0 is
+usable for ordinary Vulkan buffers. The BLOB test relies on Android's lock
+and unlock boundaries for CPU access, whereas the guest's Metal shared
+buffers expose permanent pointers to the guest.
+
+Allocations from `/dev/dma_heap/{system,system-uncached,mtk_mm,mtk_mm-uncached}`
+also imported into type 1 when the same probe ran under `run-as`. A forked
+CPU writer and a Vulkan transfer both reached the allocation when CPU access
+was bracketed with `DMA_BUF_IOCTL_SYNC`. With the probe launched by the APK,
+`system` opened but its allocation ioctl returned `EACCES`. Opening the other
+three paths returned `ENOENT`. The Vulkan external-buffer query advertised
+DMA-BUF import only for storage and transfer usage.
+
+Any direct-sharing implementation for these imports needs explicit CPU/GPU
+cache handoffs and a way to share the Android allocation with the guest in
+place of the memfd pages. Keep the existing copied path for permanent guest
+mappings until those handoffs can preserve guest reads and writes.
