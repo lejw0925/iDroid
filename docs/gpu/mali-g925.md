@@ -222,6 +222,12 @@ the GPU host during the 11-second CPU sample. The updated build presented
 114.1–114.8 FPS and used 8.00–8.23 CPU seconds. Only the GPU library differed
 between the APKs.
 
+During 116.6 seconds of continuous Home Screen swipes, the updated build
+presented 112.5 FPS, with a 16.6 ms 95th-percentile interval and a 99.6 ms
+maximum. The CPU temperature reported by the thermal HAL rose from 48.7 °C
+to 89.9 °C and the device throttled. The panel stayed in the foreground
+and the Android crash log was empty for the run.
+
 The guest triangle, compute and IOSurface readbacks passed on Vivo. The
 framebuffer-fetch checks returned zero wrong pixels for a single attachment,
 three attachments with no seeding draw, overlapping tiled draws with colour 0
