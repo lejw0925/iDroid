@@ -190,6 +190,15 @@ buffer became ready 89.9 ms after the previous frame was presented and
 was displayed 18.0 ms later. The thermal HAL reported 49.6 °C at the start
 and 87.2 °C with throttling at the end. The crash log was empty.
 
+In three follow-up runs, four 500 ms swipes followed 12 seconds without input.
+Using Android's input-dispatch trace to anchor each run, the first buffer
+transaction after the first down event reached SurfaceFlinger after
+24.9–36.8 ms. The first new buffer was presented after 39.7–53.0 ms. The next
+presentation was another 49.9–58.1 ms later. Its buffer took 42.1–51.1 ms to
+become ready after the preceding presentation, then 1.5–11.1 ms to display.
+The longer intervals after the swipes ended included the return to the Home
+Screen's idle update cadence.
+
 ## GPU host wakeups
 
 Client call counts wake the GPU host's waiters when the last call of a closing
