@@ -59,6 +59,7 @@ constexpr int32_t kIOReturnNoDevice = static_cast<int32_t>(0xe00002c0);
 constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNoSpace = static_cast<int32_t>(0xe00002db);
 constexpr uint32_t kWrappedKeyMagic = 0x574b4449;  // 'IDKW': AppleKeyStore wrapped keys
+constexpr char kSmcClass[] = "AppleSMC";
 
 // The built-in panel the framebuffer service reports (iPhone14,7).
 constexpr uint32_t kPanelWidth = 1170, kPanelHeight = 2532, kPanelPpi = 460;
@@ -509,6 +510,28 @@ void add_network_stack() {
   g_nodes.push_back(std::move(n));
 }
 
+// Export an empty sensor key table through the service that libSMC matches.
+// Publish it at runtime so that older prepared registries also get the service.
+void add_smc() {
+  int platform = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if ((g_nodes[i].planes & 1) && g_nodes[i].cls == kSmcClass) return;
+    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (platform < 0) return;
+  Node n;
+  n.name = n.cls = kSmcClass;
+  n.chain = {kSmcClass, "IOService", "IORegistryEntry", "OSObject"};
+  n.id = top + 1;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.parent = platform;
+  g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -535,6 +558,7 @@ void load() {
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_network_stack();
+  add_smc();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
@@ -1795,6 +1819,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (!need_node()) return true;
       uint32_t type = rd.u32();
       ILOG(kMissing, "IOServiceOpen %s type %u", g_nodes[node].cls.c_str(), type);
+      if (g_nodes[node].cls == kSmcClass && type > 1) {
+        out.ret = kIOReturnUnsupported;
+        return true;
+      }
       if (conforms(g_nodes[node], gpu::kServiceClass) && type == gpu::kEventClient) {
         // A shared event's port: no connection of this process's, an object every process
         // that is handed it reads the same.
@@ -1909,6 +1937,32 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         static const uint16_t kRoles[] = {0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140};
         if (idx >= 7) { out.ret = kIOReturnNotFound; return true; }
         memcpy(obytes.data(), &kRoles[idx], 2);
+      } else if (cls == kSmcClass) {
+        // 24B156 clients open and close with selectors 0 and 1, then use
+        // selector 2 with matching 80- or 168-byte messages. Operation 8
+        // reads a key by index and operation 9 looks up its metadata.
+        // PerfPowerServices stops at the first missing entry (status 0xb8),
+        // which libSMC reports as -4.
+        constexpr size_t kSmcLegacySize = 80, kSmcMessageSize = 168;
+        constexpr size_t kSmcOperationOffset = 0x2a, kSmcStatusOffset = 0x28;
+        constexpr uint8_t kSmcReadKeyAtIndex = 8, kSmcReadKeyInfo = 9, kSmcKeyNotFound = 0xb8;
+        if (async || selector > 2) { out.ret = kIOReturnUnsupported; return true; }
+        bool valid_size = inband.empty();
+        if (selector == 2)
+          valid_size = inband.size() == kSmcLegacySize || inband.size() == kSmcMessageSize;
+        if (!scalars.empty() || scalar_out || ool_in || ool_in_size || ool_addr || ool_out ||
+            !valid_size || inband_out != inband.size()) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        if (selector == 2) {
+          const uint8_t operation = inband[kSmcOperationOffset];
+          if (operation != kSmcReadKeyAtIndex && operation != kSmcReadKeyInfo) {
+            out.ret = kIOReturnUnsupported;
+            return true;
+          }
+          obytes[kSmcStatusOffset] = kSmcKeyNotFound;
+        }
       } else if (conforms(g_nodes[cn.node], gpu::kServiceClass)) {
         std::vector<uint8_t> so;
         int32_t r = gpu::method(cn.type, selector, scalars, inband, ool_addr && ool_out ? ool_out : inband_out,

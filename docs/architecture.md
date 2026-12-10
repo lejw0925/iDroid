@@ -63,6 +63,15 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
 6. **Launchd jobs (`fwprep job`).** Registers iDroid's own guest daemons into the firmware's
    `launchd` job cache (`/System/Library/xpc/launchd.plist`).
 
+## IOKit sensor enumeration
+
+The Android host exposes no Apple SMC sensor device. iOS 27.2.1 nevertheless matches the
+`AppleSMC` class and enumerates sensor keys in `PerfPowerServices`. The kernel publishes an
+`AppleSMC` user-client service when loading the registry and returns the firmware's
+missing-key status for the observed index and metadata requests. This lets enumeration
+finish without reporting synthetic sensor readings. The guest regression test checks the
+80-byte and 168-byte client message layouts (`tests/guest/smc.c`).
+
 ## Hardware rendering
 
 On devices with a supported Vulkan driver, Metal commands go through
