@@ -15,18 +15,22 @@
 //   a buffer:  'IDBF', id low, id high, width, height. The next packet is the buffer's handle,
 //              as AHardwareBuffer_sendHandleToUnixSocket writes it. Sent once a buffer, before
 //              its first frame.
-//   a frame:   'IDFR', id low, id high, sequence, fence. The buffer `id` holds the panel's
-//              picture; with fence 1 the packet carries one file descriptor, a sync fence that
-//              signals once the GPU has finished drawing it.
+//   a frame:   'IDFR', id low, id high, sequence, flags. The buffer `id` holds the panel's
+//              picture. Bit 0 means there is a sync fence for the GPU's writes. Bit 1 means
+//              the host also accepts a fence in a release packet (older hosts leave it clear).
 // App to host:
-//   released:  'IDRL', sequence. The frame is off the screen (or was never shown): the host may
-//              draw into its buffer again.
+//   released:  'IDRL', sequence. With a sync fence, the host may reuse the buffer once that
+//              fence signals. Without one, the buffer is ready for reuse now.
 //   showing:   'IDSH', 1 or 0. Whether the app has a surface to show frames on: sent as the
 //              link begins and at each change. While it has none the host sends no frame.
 //
 // Plain C, so the app's native side, the relay and the host all include it.
 #pragma once
+#include <errno.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #define IDROID_DISPLAY_LINK_NAME "idroid-display"
 
@@ -35,9 +39,72 @@ enum {
   kDisplayFrame = 0x52464449,     // 'IDFR'
   kDisplayReleased = 0x4c524449,  // 'IDRL'
   kDisplayShowing = 0x48534449,   // 'IDSH'
+  kDisplayAcquireFence = 1,
+  kDisplayAcceptReleaseFence = 2,
 };
 
 struct DisplayPacket {
   uint32_t magic;
   uint32_t a, b, c, d;  // as the message's kind says, in its order
 };
+
+// The optional fence travels with a packet as SCM_RIGHTS. send keeps ownership of
+// the caller's descriptor; receive hands ownership to the caller.
+static inline int display_send_packet(int sock, struct DisplayPacket* packet, int fence) {
+  struct iovec iov = {packet, sizeof *packet};
+  struct msghdr msg;
+  memset(&msg, 0, sizeof msg);
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  union {
+    struct cmsghdr align;
+    char data[CMSG_SPACE(sizeof(int))];
+  } control;
+  if (fence >= 0) {
+    memset(&control, 0, sizeof control);
+    msg.msg_control = control.data;
+    msg.msg_controllen = sizeof control.data;
+    struct cmsghdr* c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fence, sizeof fence);
+  }
+  ssize_t n;
+  do n = sendmsg(sock, &msg, MSG_NOSIGNAL);
+  while (n < 0 && errno == EINTR);
+  return n == (ssize_t)sizeof *packet;
+}
+
+static inline int display_recv_packet(int sock, struct DisplayPacket* packet, int* fence) {
+  struct iovec iov = {packet, sizeof *packet};
+  struct msghdr msg;
+  memset(&msg, 0, sizeof msg);
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  union {
+    struct cmsghdr align;
+    char data[CMSG_SPACE(sizeof(int) * 4)];
+  } control;
+  msg.msg_control = control.data;
+  msg.msg_controllen = sizeof control.data;
+  *fence = -1;
+  ssize_t n;
+  do n = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
+  while (n < 0 && errno == EINTR);
+  if (n <= 0) return 0;
+  for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+    if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+    size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+    for (size_t i = 0; i < count; ++i) {
+      int received;
+      memcpy(&received, CMSG_DATA(c) + i * sizeof(int), sizeof received);
+      if (*fence < 0) *fence = received;
+      else close(received);
+    }
+  }
+  if (n == (ssize_t)sizeof *packet && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) return 1;
+  if (*fence >= 0) close(*fence);
+  *fence = -1;
+  return 0;
+}

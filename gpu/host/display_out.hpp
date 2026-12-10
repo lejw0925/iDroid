@@ -18,7 +18,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -133,22 +132,8 @@ class DisplayOut {
     const uint32_t seq = ++seq_;
     if (ok) {
       DisplayPacket p = {kDisplayFrame, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), seq,
-                         fence >= 0 ? 1u : 0u};
-      iovec iov = {&p, sizeof p};
-      msghdr msg = {};
-      msg.msg_iov = &iov;
-      msg.msg_iovlen = 1;
-      alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
-      if (fence >= 0) {
-        msg.msg_control = control;
-        msg.msg_controllen = sizeof control;
-        cmsghdr* cm = CMSG_FIRSTHDR(&msg);
-        cm->cmsg_level = SOL_SOCKET;
-        cm->cmsg_type = SCM_RIGHTS;
-        cm->cmsg_len = CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(cm), &fence, sizeof(int));
-      }
-      ok = sendmsg(link_, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
+                         kDisplayAcceptReleaseFence | (fence >= 0 ? kDisplayAcquireFence : 0u)};
+      ok = display_send_packet(link_, &p, fence);
     }
     if (!ok) {
       AImage_deleteAsync(image, fence);
@@ -161,10 +146,10 @@ class DisplayOut {
     const double t = now();
     if (!since_) since_ = t;
     if (t - since_ >= 1.0) {
-      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped "
-           "including %u at capacity, %zu held)",
-           frames_, t - since_, presented_, released_, dropped_, at_capacity_, held_.size());
-      since_ = t, frames_ = presented_ = released_ = dropped_ = at_capacity_ = 0;
+      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released "
+           "including %u with fences, %u dropped including %u at capacity, %zu held)",
+           frames_, t - since_, presented_, released_, fenced_releases_, dropped_, at_capacity_, held_.size());
+      since_ = t, frames_ = presented_ = released_ = fenced_releases_ = dropped_ = at_capacity_ = 0;
     }
   }
 
@@ -204,15 +189,15 @@ class DisplayOut {
       }
       for (;;) {
         DisplayPacket p;
-        ssize_t n;
-        do n = recv(sv[0], &p, sizeof p, 0);
-        while (n < 0 && errno == EINTR);
-        if (n != static_cast<ssize_t>(sizeof p)) break;
+        int fence;
+        if (!display_recv_packet(sv[0], &p, &fence)) break;
         std::lock_guard<std::mutex> hold(lock_);
         if (p.magic == kDisplayReleased) {
           auto it = held_.find(p.a);
           if (it != held_.end()) {
-            AImage_delete(it->second);
+            if (fence >= 0) ++fenced_releases_;
+            AImage_deleteAsync(it->second, fence);
+            fence = -1;
             held_.erase(it);
             ++released_;
           }
@@ -222,6 +207,7 @@ class DisplayOut {
           if (!showing) forget_link();  // (its buffers stay known to it, but cost little to send again)
           showing_ = showing;
         }
+        if (fence >= 0) close(fence);
       }
       {
         std::lock_guard<std::mutex> hold(lock_);
@@ -258,5 +244,6 @@ class DisplayOut {
   std::map<uint32_t, AImage*> held_;  // the frames the app has, by sequence
   uint32_t seq_ = 0;
   double since_ = 0;
-  uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, at_capacity_ = 0, failures_ = 0;
+  uint32_t frames_ = 0, presented_ = 0, released_ = 0, fenced_releases_ = 0;
+  uint32_t dropped_ = 0, at_capacity_ = 0, failures_ = 0;
 };

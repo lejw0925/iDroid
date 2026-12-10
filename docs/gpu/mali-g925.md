@@ -65,3 +65,11 @@ the GPU. A trial that compared pages before copying reduced the sampled time in
 that function to about 1.63 CPU seconds from 1.78–1.84. The matched swipe
 medians were 82.4 FPS with the original copy path and 82.7 FPS with the trial.
 The original copy path is used in the device build.
+
+The app's synchronous wait for SurfaceControl release fences usually took 5–7 ms
+on Vivo, with a 21 ms maximum out of the 2,443 waits of at least 1 ms. The display
+link now forwards the release fence to the GPU host so the image reader can
+return the buffer asynchronously. Both mixed-version app and host pairs still
+displayed and scrolled. Two alternating runs measured 78.0 and 87.0 FPS before
+the change and 80.0 and 82.2 FPS after it. The device reached thermal limits in
+these runs and the results give no evidence of a presentation-rate gain.
