@@ -123,3 +123,10 @@ thread used 1.22–1.28 CPU seconds with these changes and 1.56–1.69 CPU secon
 when every buffer carried the full layer state. The measured presentation rates
 overlapped at 110.5–112.3 FPS and 107.7–110.9 FPS respectively. The device reached
 thermal throttling in all four runs.
+
+## Touch input
+
+Sending the timestamp with the first touch that uses it reduced the panel's
+socket writer from 417–493 ms to 380–405 ms of CPU time over an 11-second
+Simpleperf window in four alternating Home Screen runs. Every touch sample and
+its timestamp still reach the same panel protocol. Presentation rates overlapped.

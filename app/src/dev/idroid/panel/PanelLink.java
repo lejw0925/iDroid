@@ -23,6 +23,7 @@ final class PanelLink {
     private static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    private static final int MESSAGE_BYTES = 20;
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
     /** HID consumer page usages of the phone's buttons. */
@@ -70,11 +71,16 @@ final class PanelLink {
      * 0: now, as the server gets it.
      */
     synchronized void touch(long nanos, int finger, int phase, float x, float y) {
+        ByteBuffer sample;
         if (nanos != touchTime) {
             touchTime = nanos;
-            send(packet(TIME).putLong(nanos).putLong(0));
+            // Send the timestamp and the first touch it applies to in the same socket write.
+            sample = ByteBuffer.allocate(2 * MESSAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(TIME).putLong(nanos).putLong(0).putInt(TOUCH);
+        } else {
+            sample = packet(TOUCH);
         }
-        send(packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+        send(sample.putInt(finger).putInt(phase).putFloat(x).putFloat(y));
     }
 
     void key(int usage, boolean down) {
@@ -82,7 +88,7 @@ final class PanelLink {
     }
 
     private static ByteBuffer packet(int magic) {
-        return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
+        return ByteBuffer.allocate(MESSAGE_BYTES).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
     }
 
     private void send(ByteBuffer packet) {
