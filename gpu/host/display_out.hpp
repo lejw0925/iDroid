@@ -89,7 +89,7 @@ class DisplayOut {
 
  private:
   // 120 Hz presentation with async release-fence feedback can legitimately keep 5-6 images
-  // in flight at once (app/jni/display.c caches up to kBuffers = 16).
+  // in flight at once. Leave one reader slot free to drain the queue when the app falls behind.
   static constexpr int32_t kImages = 8;
 
   static double now() {
@@ -101,25 +101,21 @@ class DisplayOut {
     std::lock_guard<std::mutex> hold(lock_);
     AImage* image = nullptr;
     int fence = -1;
-    media_status_t r = AImageReader_acquireNextImageAsync(reader_, &image, &fence);
-    if (r == AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED && !held_.empty()) {
-      // The app holds every image: the oldest goes back, whatever shows it.
-      AImage_delete(held_.begin()->second);
-      held_.erase(held_.begin());
-      ++forced_;
-      r = AImageReader_acquireNextImageAsync(reader_, &image, &fence);
-    }
+    const media_status_t r = AImageReader_acquireNextImageAsync(reader_, &image, &fence);
     if (r != AMEDIA_OK || !image) {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
     }
     ++drawn_;
     drawn_changed_.notify_all();
+    const bool at_capacity = held_.size() >= kImages - 1;
     AHardwareBuffer* buffer = nullptr;
-    if (link_ < 0 || !showing_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
-      if (fence >= 0) close(fence);
-      AImage_delete(image);
+    if (at_capacity || link_ < 0 || !showing_ ||
+        AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
+      // Skip this picture. Its acquire fence still guards the GPU's writes to the buffer.
+      AImage_deleteAsync(image, fence);
       ++dropped_;
+      if (at_capacity) ++at_capacity_;
       return;
     }
     uint64_t id = 0;
@@ -154,21 +150,21 @@ class DisplayOut {
       }
       ok = sendmsg(link_, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
     }
-    if (fence >= 0) close(fence);
     if (!ok) {
-      AImage_delete(image);
+      AImage_deleteAsync(image, fence);
       ++dropped_;
       return;
     }
+    if (fence >= 0) close(fence);
     held_[seq] = image;
     ++frames_;
     const double t = now();
     if (!since_) since_ = t;
     if (t - since_ >= 1.0) {
-      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped, %u taken "
-          "back, %zu held)",
-          frames_, t - since_, presented_, released_, dropped_, forced_, held_.size());
-      since_ = t, frames_ = presented_ = released_ = dropped_ = forced_ = 0;
+      say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released, %u dropped "
+           "including %u at capacity, %zu held)",
+           frames_, t - since_, presented_, released_, dropped_, at_capacity_, held_.size());
+      since_ = t, frames_ = presented_ = released_ = dropped_ = at_capacity_ = 0;
     }
   }
 
@@ -262,5 +258,5 @@ class DisplayOut {
   std::map<uint32_t, AImage*> held_;  // the frames the app has, by sequence
   uint32_t seq_ = 0;
   double since_ = 0;
-  uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, forced_ = 0, failures_ = 0;
+  uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, at_capacity_ = 0, failures_ = 0;
 };
