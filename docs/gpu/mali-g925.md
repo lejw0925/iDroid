@@ -222,3 +222,9 @@ over 121.5 seconds of repeated swipes starting at 58.1 °C. Its 95th-percentile
 interval was 16.6 ms, its longest was 33.2 ms, and the crash log was empty.
 The device ended at 95.0 °C with throttling. The tested build was restored to
 the existing copy implementation after the experiment.
+
+Live counters from two GPU host snapshots during a 12.7-second swipe run
+showed about 2.11 GB/s of writable-buffer comparisons and 2.47 MB/s of bytes
+copied into GPU buffers. The library reported 7.3 ms median and 10.0 ms
+99th-percentile GPU time per frame. The decoder was the host library's largest
+CPU consumer in the same interval.

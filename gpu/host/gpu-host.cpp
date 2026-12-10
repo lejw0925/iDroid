@@ -2913,8 +2913,8 @@ int main(int argc, char** argv) {
     say("cannot listen on %s: %s", path, strerror(errno));
     return 1;
   }
-  // SIGUSR1 (the rings) and SIGUSR2 (the threads) are taken by one thread that waits for them
-  // (blocked in every other since exit_on_sigterm; one sent before then waits for it).
+  // SIGUSR1 (rings and runtime counters) and SIGUSR2 (threads) are taken by one waiting thread.
+  // Both signals have been blocked in every other thread since exit_on_sigterm.
   sigset_t dump_set;
   sigemptyset(&dump_set);
   sigaddset(&dump_set, SIGUSR1);
@@ -2929,8 +2929,12 @@ int main(int argc, char** argv) {
   std::thread([dump_set] {
     for (int sig;;)
       if (sigwait(&dump_set, &sig) == 0) {
-        if (sig == SIGUSR2) threads::dump_all();
-        else host.dump();
+        if (sig == SIGUSR2) {
+          threads::dump_all();
+        } else {
+          rvg_write_counts();
+          host.dump();
+        }
       }
   }).detach();
   say("listening on %s", path);

@@ -189,8 +189,8 @@ Things that make the numbers lie: a system just booted (busy for minutes); a war
 at night, and 60 Hz whenever the screen is not being touched through Android's input).
 
 `gpu-host -v` (the default) logs once a second per client its calls and the GPU's time;
-`HOST_FLAGS=--trace` a line per command buffer; `kill -USR1` of the host dumps its rings
-and queues to its log.
+`HOST_FLAGS=--trace` logs one line per command buffer. `kill -USR1` of the host
+dumps its rings, queues, and library counters to its log.
 
 `--trace-draws` is `--trace` with each render pass opened up: the fragment function of
 every pipeline the pass sets, with `*N` for the draws made with it, the scissors, the
@@ -213,8 +213,9 @@ one per line, which replaces the host's `-v` for that boot.
 ## Finding out what happens
 
 - `adb shell kill -USR1 $(adb shell cat /data/local/tmp/idroid-gpu/host.pid)`: the host's
-  rings, queues, each buffer's operations, the display's events and the surfaces, into
-  `host.log`. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
+  rings, queues, buffer operations, display events, surfaces, and library counters go into
+  `host.log`. Send it twice, 2–60 seconds apart, for presentation and CPU pacing
+  measurements over that interval. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
   ended the host once). The app's host: `adb shell run-as dev.idroid.panel sh -c 'kill
   -USR1 $(pidof libgpuhost.so)'`, into `files/gpu-host.log`.
 - `adb shell kill -30 PID`: a guest process's threads, into `boot.log`
