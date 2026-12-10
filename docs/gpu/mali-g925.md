@@ -111,3 +111,15 @@ of repeated Home Screen swipes at 109.1 FPS. The 95th-percentile interval was
 16.6 ms and the longest was 33.2 ms. The Android thermal HAL reported throttling
 throughout the run. The panel was still in the foreground at the end, with no
 entries during the run in Android's crash log.
+
+## Display layer updates
+
+The app submits the buffer and fence for each frame. It updates layer geometry
+when the frame size or panel rectangle changes and sets opacity and stacking
+when it first shows a buffer. Power and fade changes use their own transactions.
+
+During two 11-second Simpleperf measurements per setting, SurfaceFlinger's main
+thread used 1.22–1.28 CPU seconds with these changes and 1.56–1.69 CPU seconds
+when every buffer carried the full layer state. The measured presentation rates
+overlapped at 110.5–112.3 FPS and 107.7–110.9 FPS respectively. The device reached
+thermal throttling in all four runs.

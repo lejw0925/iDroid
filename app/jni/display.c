@@ -232,22 +232,28 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     return;
   }
   ASurfaceTransaction* t = ASurfaceTransaction_create();
+  const int first_buffer = !g_on_screen;
   if (buffer) {
     ASurfaceTransaction_setBuffer(t, g_layer->control, buffer, fence);
     set_timeline(t);
-    ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-    ARect source = {0, 0, (int32_t)width, (int32_t)height};
-    ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
-    if (g_width > 0 && g_height > 0)
+    if (first_buffer)
+      ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+    // setPanel updates the destination when the view moves or resizes.
+    if (g_width > 0 && g_height > 0 && (first_buffer || width != g_frame_width || height != g_frame_height)) {
+      ARect source = {0, 0, (int32_t)width, (int32_t)height};
+      ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
       ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+    }
     release_on_complete(t);
     g_on_screen = 1;
     g_on_screen_seq = seq;
     g_on_screen_accepts_fence = accepts_fence;
     g_frame_width = width, g_frame_height = height;
   }
-  set_shown(t);
-  ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+  if (first_buffer || !buffer) {
+    set_shown(t);
+    ASurfaceTransaction_setZOrder(t, g_layer->control, 1);
+  }
   set_rate(t);
   ASurfaceTransaction_apply(t);
   ASurfaceTransaction_delete(t);
