@@ -165,3 +165,15 @@ the GPU host used 8.40–8.55 CPU seconds with this change, down from 9.04–9.4
 Its context switches fell from 159,247–174,828 to 124,770–128,094. Actual
 presentation rates overlapped at 113.6–114.5 FPS and 113.7–115.0 FPS. All
 four runs started below the thermal limit and were throttled by the end.
+
+The updated GPU host completed eight triangle runs, including four in parallel
+and one after terminating another guest in flight. It closed all nine contexts.
+In a separate continuous swipe test, the panel averaged 113.0 FPS over 121.8
+seconds. The 95th-percentile interval was 16.6 ms and the longest was 33.2 ms.
+The thermal HAL reported throttling by the end, with no entries from the test
+in the Android crash log.
+
+Giving each GPU client its own completion notification further reduced the
+host's context switches from 127,559–127,691 to 99,024–103,211 in a second
+four-run comparison. Host CPU time fell from 8.56–8.99 to 7.84–8.54 seconds.
+Presentation rates ranged from 112.8 to 114.6 FPS across all four runs.

@@ -311,6 +311,7 @@ struct Client {
   std::vector<Queue> queues;
   uint64_t creating_queue = 0;
   uint64_t wakes = 0;
+  std::condition_variable completion_changed;  // wakes or closed (Host::lock_)
   // A second's command buffers, for the log: how many completed, and the GPU's time for them.
   uint64_t gpu_buffers = 0, gpu_ns = 0, gpu_longest_ns = 0, gpu_first_ns = 0, gpu_last_ns = 0;
   std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls_noted;  // op << 32 | selector -> count, microseconds
@@ -821,22 +822,22 @@ class Host {
       }
       take_display_ring();
       std::lock_guard<std::mutex> hold(lock_);
-      bool woke = false;
+      bool buffers_completed = false;
       for (auto& [id, c] : clients_) {
+        const uint64_t wakes = c->wakes;
         for (Queue& q : c->queues) {
           volatile uint8_t* complete = region_ + q.create.complete_offset;
           uint64_t producer = load64(complete + kProducer);
           if (g_verbose) note_posted(*c, q);
           if (producer == q.last_producer) continue;
-          woke |= note_completed(*c, q, complete, producer);
+          buffers_completed |= note_completed(*c, q, complete, producer);
           q.last_producer = producer;
-          if (producer != load64(complete + kConsumer)) {
-            c->wakes++;
-            woke = true;
-          }
+          if (producer != load64(complete + kConsumer)) c->wakes++;
         }
+        if (c->wakes != wakes) c->completion_changed.notify_all();
       }
-      if (woke) changed_.notify_all();
+      // CPU surface locks may wait for a buffer from any client's queue.
+      if (buffers_completed) changed_.notify_all();
     }
   }
 
@@ -1035,6 +1036,7 @@ class Host {
       if (!c->closed) {
         c->closed = true;
         closer = true;
+        c->completion_changed.notify_all();
         changed_.notify_all();
         // Its calls in flight leave first: each sees the close at its next look.
         changed_.wait(hold, [&] { return c->calls == 0; });
@@ -1610,7 +1612,7 @@ class Host {
         if ((n_in != 1 && n_in != 2) || n_out != 1) return kIOReturnBadArgument;
         std::unique_lock<std::mutex> hold(lock_);
         while (c.wakes == in[0] && !c.closed) {
-          changed_.wait_for(hold, std::chrono::milliseconds(200));
+          c.completion_changed.wait_for(hold, std::chrono::milliseconds(200));
           if (c.wakes == in[0] && !c.closed && peer_gone(fd)) break;
         }
         out[0] = c.wakes;
