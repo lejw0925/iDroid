@@ -31,3 +31,12 @@ guest on this display. These results compare the two app builds end to end.
 The new build's logs contained no Mali group fatal errors or pipeline refusals
 during these runs. The host recorded command buffers above the 8.33 ms budget
 during the drags. Results cover this volume and workload.
+
+## GPU tests on the device
+
+The guest's triangle readback and compute checks passed, as did the IOSurface
+GPU-to-CPU and CPU-to-GPU readbacks. The attachment-read test reported zero
+wrong pixels for the plain 512×512 pass, the 1170×2532 three-attachment pass over
+an IOSurface, and the 256×256 tiled pass with colour 0 reused between rounds.
+The stress test completed eight triangle runs, including four in parallel and
+one after a guest was killed in flight. The host closed all nine contexts.

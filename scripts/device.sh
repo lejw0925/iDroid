@@ -67,8 +67,18 @@ dsh() { printf '%s\n' "$1" | adb shell $AS sh; }
 dstart() {
   adb shell am start -n "$PKG/${IDROID_ACTIVITY:-dev.idroid.panel.MainActivity}"
 }
+local_md5() (
+  if command -v md5 >/dev/null 2>&1; then
+    md5 -q "$1"
+  else
+    checksum=$(md5sum "$1") || exit
+    printf '%s\n' "${checksum%% *}"
+  fi
+)
 dput() {
-  [ "$(dsh "md5sum '$2' 2>/dev/null" | cut -d' ' -f1)" = "$(md5 -q "$1" 2>/dev/null || md5sum "$1" | cut -d' ' -f1)" ] && return 0
+  local checksum
+  checksum=$(local_md5 "$1") || return
+  [ "$(dsh "md5sum '$2' 2>/dev/null" | cut -d' ' -f1)" = "$checksum" ] && return 0
   adb push -q "$1" "/data/local/tmp/idroid-push.$$" >/dev/null
   dsh "cp /data/local/tmp/idroid-push.$$ '$2.new' && chmod 755 '$2.new' && mv '$2.new' '$2'"
   adb shell rm -f "/data/local/tmp/idroid-push.$$"

@@ -22,7 +22,7 @@
 # there where it differs, unless that system is running (the app puts its package's back at
 # every boot). BUNDLE=keep runs with the root's as it is.
 # Logs: build/gpu/guest.log (ikernel and the program), build/gpu/host.log (the host).
-set -eu
+set -euo pipefail
 . "$(dirname "$0")/../gpu/env.sh"
 gpu_target
 MODE=run
@@ -53,10 +53,14 @@ dput "$GPU_OUT/host/bin/reims-vgpu-compile" $T/bin/reims-vgpu-compile
 dput "$LIB" $T/lib/libreims_vgpu.so
 dput "$REPO/gpu/record/adreno840.igdv" $T/adreno840.igdv
 same=1
-for f in reims-graphics Info.plist _CodeSignature/CodeResources; do
-    [ "$(dsh "md5sum $B/$f 2>/dev/null" | cut -d' ' -f1)" = "$(md5 -q "$GPU_OUT/bundle/reims-graphics.bundle/$f")" ] || same=0
-done
-if [ $same = 0 ] && [ "${BUNDLE:-}" != keep ]; then
+if [ "${BUNDLE:-}" != keep ]; then
+    for f in reims-graphics Info.plist _CodeSignature/CodeResources; do
+        checksum=$(local_md5 "$GPU_OUT/bundle/reims-graphics.bundle/$f")
+        remote_checksum=$(dsh "md5sum $B/$f 2>/dev/null" | cut -d' ' -f1) || remote_checksum=
+        [ "$remote_checksum" = "$checksum" ] || same=0
+    done
+fi
+if [ $same = 0 ]; then
     if dsystem; then
         echo "the root's Metal bundle is not this build's, and its system is running: stop it," >&2
         echo "or give it this build (app: scripts/build-apk.sh, adb install -r, open the app)," >&2
@@ -81,6 +85,7 @@ HOST_FLAGS='${HOST_FLAGS--v}'
 HEAD
     cat <<'BODY'
 cd $T || exit 1
+rm -f guest.log test-host.log
 host_start() {  # the host, listening; its pid in H
     rm -f test-host.log
     HOME=$T TMPDIR=$T/tmp $HOST $HOST_FLAGS $SOCKET > test-host.log 2>&1 < /dev/null &
@@ -92,14 +97,16 @@ host_stop() { kill $H 2>/dev/null; }
 mkdir -p s0
 BODY
     case $MODE in
-        record) echo '$IK --root $ROOT --scratch $T/s0 --panel-port 0 --gpu-record $T/adreno840.igdv "$@" > guest.log 2>&1; echo "exit $?"' ;;
-        run) echo 'host_start; $IK --root $ROOT --scratch $T/s0 --panel-port 0 --gpu $SOCKET "$@" > guest.log 2>&1; echo "exit $?"; sleep 1; host_stop' ;;
+        record) echo '$IK --root $ROOT --scratch $T/s0 --panel-port 0 --gpu-record $T/adreno840.igdv "$@" > guest.log 2>&1; status=$?; echo "exit $status"; exit "$status"' ;;
+        run) echo 'host_start; $IK --root $ROOT --scratch $T/s0 --panel-port 0 --gpu $SOCKET "$@" > guest.log 2>&1; status=$?; echo "exit $status"; sleep 1; host_stop; exit "$status"' ;;
         script) cat "$SCRIPT" ;;
     esac
 } > "$GPU_OUT/tmp/test.sh"
 adb push -q "$GPU_OUT/tmp/test.sh" /data/local/tmp/idroid-gpu-test.sh
 # shellcheck disable=SC2086
-adb shell $AS sh /data/local/tmp/idroid-gpu-test.sh "$@"
-adb shell rm -f /data/local/tmp/idroid-gpu-test.sh
-adb exec-out $AS cat $T/guest.log > "$GPU_OUT/guest.log" 2>/dev/null || true
-adb exec-out $AS cat $T/test-host.log > "$GPU_OUT/host.log" 2>/dev/null || true
+status=0
+adb shell -T $AS sh /data/local/tmp/idroid-gpu-test.sh "$@" || status=$?
+adb shell rm -f /data/local/tmp/idroid-gpu-test.sh || true
+adb exec-out "$AS cat $T/guest.log 2>/dev/null" > "$GPU_OUT/guest.log" || true
+adb exec-out "$AS cat $T/test-host.log 2>/dev/null" > "$GPU_OUT/host.log" || true
+exit "$status"
