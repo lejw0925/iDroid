@@ -130,3 +130,26 @@ Sending the timestamp with the first touch that uses it reduced the panel's
 socket writer from 417–493 ms to 380–405 ms of CPU time over an 11-second
 Simpleperf window in four alternating Home Screen runs. Every touch sample and
 its timestamp still reach the same panel protocol. Presentation rates overlapped.
+
+## IOSurface reuse after a delayed draw
+
+The GPU host releases a compositor surface early only when Vulkan confirms the
+draw for that present's control sequence. A texture written through the same
+Vulkan queue can be reused once the draw is submitted. A texture also writable
+outside that queue waits for GPU completion.
+
+On Vivo, delaying the Android image callbacks by 82 and 45 ms let the previous
+host mistake the first callback for the second present's copy. With the exact
+sequence check, the same delay left copy confirmations independent of the image
+callbacks. A second trial delayed the Vulkan notifications themselves. The
+first present returned without a copy after 50 ms. The next present stayed
+pending when the late notification arrived and returned only after its own.
+
+After startup settled, a short Home Screen drag measured 118.6 FPS and a
+Settings scroll measured 103.1 FPS. Over 121.3 seconds of repeated Home Screen
+swipes, the panel averaged 113.0 FPS. The 95th-percentile interval was 16.6 ms
+and the longest was 49.8 ms. The Android thermal HAL reported throttling at
+the end, and the crash log contained no entries from the test.
+
+To exercise the host's sequence matching without the device, build and run
+`gpu/tests/present-copies.cpp` with a C++17 compiler and `-pthread`.

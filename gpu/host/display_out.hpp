@@ -23,7 +23,6 @@
 #include <unistd.h>
 
 #include <chrono>
-#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <set>
@@ -68,18 +67,6 @@ class DisplayOut {
     return link_ >= 0 && showing_;
   }
 
-  // How many pictures the library has drawn into the window so far.
-  uint64_t drawn() {
-    std::lock_guard<std::mutex> hold(lock_);
-    return drawn_;
-  }
-
-  // Waits until more than `before` are, `ms` at most: whether one came.
-  bool wait_drawn(uint64_t before, int ms) {
-    std::unique_lock<std::mutex> hold(lock_);
-    return drawn_changed_.wait_for(hold, std::chrono::milliseconds(ms), [&] { return drawn_ > before; });
-  }
-
   // A second's count, for the log: frames sent, and since the start.
   void note_presented() {
     std::lock_guard<std::mutex> hold(lock_);
@@ -105,8 +92,6 @@ class DisplayOut {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
     }
-    ++drawn_;
-    drawn_changed_.notify_all();
     const bool at_capacity = held_.size() >= kImages - 1;
     AHardwareBuffer* buffer = nullptr;
     if (at_capacity || link_ < 0 || !showing_ ||
@@ -241,8 +226,6 @@ class DisplayOut {
   ANativeWindow* window_ = nullptr;
 
   std::mutex lock_;  // all below
-  std::condition_variable drawn_changed_;
-  uint64_t drawn_ = 0;  // images the library queued
   int link_ = -1;
   bool showing_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows

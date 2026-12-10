@@ -88,6 +88,7 @@
 #include "gpu_link.h"
 
 #include "display_out.hpp"
+#include "present_copies.hpp"
 
 // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
 // library or the driver. Each thread writes its own, one at a time.
@@ -358,7 +359,8 @@ class Host {
     if (display) {
       window.mode_width = static_cast<uint16_t>(display->width());
       window.mode_height = static_cast<uint16_t>(display->height());
-      rvg_android_set_native_window(display->window());
+      rvg_android_set_native_window_with_present_callback(
+          display->window(), [](uint64_t seqno) { present_copies().complete(seqno); });
       config.window = &window;
     }
     if (ram_size_) config.memory_map = &ram_map;
@@ -878,7 +880,7 @@ class Host {
   // posted all the same).
   template <typename Gone>
   int32_t post(std::vector<uint8_t> message, uint32_t reply_type, std::vector<uint8_t>* reply,
-               uint64_t* out_seqno, Gone gone) {
+               uint64_t* out_seqno, Gone gone, PresentCopies* copies = nullptr) {
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t seqno;
     {
@@ -909,6 +911,8 @@ class Host {
         std::lock_guard<std::mutex> hold(lock_);
         waiters_[seqno] = Waiter{reply_type, {}, false, h.type};
       }
+      // A fast draw may notify before the posting thread returns.
+      if (copies) copies->expect(seqno);
       store64(ring0_submit() + kProducer, produced_);
       __atomic_thread_fence(__ATOMIC_SEQ_CST);
       if (load32(ring0_submit() + kConsumerIdle) == 1) write_reg(RGFX_REG_DOORBELL, RGFX_CONTROL_RING_ID);
@@ -2558,11 +2562,8 @@ class Host {
   // one the CPU drew) is not asked for again until another was shown, and goes the caller's way.
   // Surface 0 is none: the display lets go of the one it showed.
   //
-  // `*copied` is 1 where the window's picture of the surface is in one of its images as this
-  // returns: the library drew it (its copy on the GPU is queued, ahead of whatever is committed
-  // from here on), so the display needs the surface no more. Presents come one at a time (the
-  // swaps' thread of the compositor's process), each after the picture of the one before, so an
-  // image that comes after this present's post is this present's.
+  // `*copied` is 1 once the library confirms that the draw for this command has read the surface
+  // or will do so before any subsequent writes on the same queue. The compositor can then reuse it.
   int32_t present(uint32_t surface, uint64_t* copied) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
@@ -2570,18 +2571,21 @@ class Host {
       present_none(surface == 0 ? nullptr : "the app shows nothing");
       return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
     }
-    uint64_t before;
+    uint64_t seqno;
     {
       std::lock_guard<std::mutex> hold(present_lock_);
       if (surface == refused_surface_) return kIOReturnUnsupported;
-      before = display_out_->drawn();
-      post_present(surface);
+      seqno = post_present(surface, &present_copies());
       display_out_->note_presented();
     }
-    if (display_out_->wait_drawn(before, kPresentDrawnMs)) *copied = 1;
-    else if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
-      say("the display: no picture of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
-          (unsigned long long)presents_not_drawn_.load());
+    if (present_copies().wait(seqno, std::chrono::milliseconds(kPresentCopyMs))) {
+      *copied = 1;
+    } else {
+      const uint64_t missed = ++presents_not_drawn_;
+      if (missed <= 10 || missed % 256 == 0)
+        say("the display: no picture of surface %u's present %llu after %d ms (%llu so far)", surface,
+            (unsigned long long)seqno, kPresentCopyMs, (unsigned long long)missed);
+    }
     return kIOReturnSuccess;
   }
 
@@ -2594,7 +2598,12 @@ class Host {
     return true;
   }
 
-  void post_present(uint32_t surface) {  // present_lock_ held
+  static PresentCopies& present_copies() {
+    static PresentCopies copies;
+    return copies;
+  }
+
+  uint64_t post_present(uint32_t surface, PresentCopies* copies = nullptr) {  // present_lock_ held
     struct {
       RgfxPresentSurface show;
       RgfxPresentSurfaceGen gen;
@@ -2617,9 +2626,10 @@ class Host {
     std::vector<uint8_t> bytes(cached ? sizeof message : sizeof message.show);
     memcpy(bytes.data(), &message, bytes.size());
     uint64_t seqno = 0;
-    post(std::move(bytes), 0, nullptr, &seqno, [] { return false; });
+    post(std::move(bytes), 0, nullptr, &seqno, [] { return false; }, copies);
     presents_[seqno] = surface;
     shown_surface_ = surface;
+    return seqno;
   }
 
   // The control ring's answer `seqno`, where it is a present's (the service thread).
@@ -2730,7 +2740,7 @@ class Host {
   uint32_t surfaces_refused_ = 0, surface_downloads_refused_ = 0, surface_waits_out_ = 0;
 
   DisplayOut* display_out_ = nullptr;  // --display: where presented surfaces go
-  static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
+  static constexpr int kPresentCopyMs = 50;  // how long a present waits for its picture
   std::atomic<uint64_t> presents_not_drawn_{0};
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
   uint32_t present_ids_ = 0;

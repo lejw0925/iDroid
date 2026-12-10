@@ -27,10 +27,10 @@ index f19dfe6164a233336374db500af2290f4e9fab7e..e5725f9fa89db1de0f1b416199893d84
  tikv-jemallocator.workspace = true
  
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 03da47ffe85780149cbc3eede656cad1b8dfbb76..014e156e3c563899407505e82f047007af124eab 100644
+index 03da47ffe85780149cbc3eede656cad1b8dfbb76..770317389778497b364bc6795153c1d6e9c29656 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -750,6 +750,38 @@ extern "C" {
+@@ -750,6 +750,49 @@ extern "C" {
  // library does not define. Any thread, inside any callback.
  const char *rvg_status_message(RvgStatus status);
  
@@ -65,6 +65,17 @@ index 03da47ffe85780149cbc3eede656cad1b8dfbb76..014e156e3c563899407505e82f047007
 +// # Safety
 +// `a_native_window` is NULL or a live ANativeWindow.
 +void rvg_android_set_native_window(void *a_native_window);
++
++// As rvg_android_set_native_window, with an optional callback for GPU copies into this
++// window's images. The argument is the exact control sequence of the copied PRESENT_SURFACE.
++// For textures written only by the same Vulkan queue, notification follows submission.
++// Otherwise it follows GPU completion. The callback must return promptly without calling
++// the library and remain valid while the window or any of its draws are in flight.
++//
++// # Safety
++// a_native_window is NULL or a live ANativeWindow.
++void rvg_android_set_native_window_with_present_callback(
++    void *a_native_window, void (*callback)(uint64_t sequence_number));
 +
  // A new graphics device, its region mapped and zeroed, its threads started, with a window for
  // each display where the config gives them. Its config and window configs are read, with their
@@ -115,7 +126,7 @@ index 6e47efcc15a42875581b7e0e21708b2f4ecc3412..bfdd0480a9fa48509de238b6cf0cbbaa
  ))]
  #[global_allocator]
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
-index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc77b6e0a7 100644
+index 187d13418ff4a71723487ce16353c579dc13114b..bcf6ba1deeef0fad92cb9727b7d521ac7719dedc 100644
 --- a/crates/reims-vgpu-c/src/window.rs
 +++ b/crates/reims-vgpu-c/src/window.rs
 @@ -4,6 +4,9 @@
@@ -128,7 +139,7 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
  
  use std::ffi::c_void;
  use std::sync::Arc;
-@@ -305,5 +308,54 @@ pub(crate) fn window_callbacks(t: &Arc<Table>, c: &RvgWindowCallbacks) -> Window
+@@ -305,5 +308,78 @@ pub(crate) fn window_callbacks(t: &Arc<Table>, c: &RvgWindowCallbacks) -> Window
      }
  }
  
@@ -181,10 +192,34 @@ index 187d13418ff4a71723487ce16353c579dc13114b..0a9482c1ba6adcf4e87af5465536dffc
 +    })
 +}
 +
++/// As `rvg_android_set_native_window`, with an optional callback for GPU copies into this
++/// window's images. The argument is the exact control sequence of the copied PRESENT_SURFACE.
++/// For textures written only by the same Vulkan queue, notification follows submission.
++/// Otherwise it follows GPU completion. The callback must return promptly without calling
++/// the library and remain valid while the window or any of its draws are in flight.
++///
++/// # Safety
++/// `a_native_window` is NULL or a live ANativeWindow.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn rvg_android_set_native_window_with_present_callback(
++    a_native_window: *mut c_void,
++    callback: Option<extern "C" fn(u64)>,
++) {
++    ffi::export(|| {
++        #[cfg(target_os = "android")]
++        // SAFETY: the caller's contract.
++        unsafe {
++            reims_vgpu::set_android_native_window_with_present_callback(a_native_window, callback)
++        };
++        #[cfg(not(target_os = "android"))]
++        let _ = (a_native_window, callback);
++    });
++}
++
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
-index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..7f1397d42cd376dcf5a3d50d751f3431db6b1f80 100644
+index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..d9be27f0150eb908c48132d4afffa9914ccb2e04 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
 +++ b/crates/reims-vgpu-graphics/src/device.rs
 @@ -2607,7 +2607,7 @@ impl Device {
@@ -196,6 +231,18 @@ index 2e281806bfd5cf5c71fa19c1082ebda99a99638b..7f1397d42cd376dcf5a3d50d751f3431
      pub(crate) fn set_quiesce_within(&self, within: Duration) {
          *self.shared.quiesce_within.lock() = within;
      }
+@@ -2854,6 +2854,11 @@ impl<'a> QueueClaim<'a> {
+ }
+ 
+ impl CompleteAnswer {
++    /// The sequence number of the control command this answers.
++    pub fn sequence_number(&self) -> u64 {
++        self.seqno
++    }
++
+     /// Posts the `COMPLETE` with `status` onto the control completion ring, waiting for nothing,
+     /// on whichever thread gives it: the platform's that run a command buffer's handlers, where a
+     /// drain's or a display hold's answer is given as the buffer completes, hold up every queue's
 diff --git a/crates/reims-vgpu-graphics/src/device/tests.rs b/crates/reims-vgpu-graphics/src/device/tests.rs
 index b377c6f02f92b8f86284570f80ce3660bf46f16d..2125cc14212cee244e11d8780c8bfa7f1c2f08f3 100644
 --- a/crates/reims-vgpu-graphics/src/device/tests.rs
@@ -2202,7 +2249,7 @@ index fd70b97577f672a72dee357ae2d6cd276a04946e..d09a6de9270118971ef45ac74a920573
      /// does not; never a usage the surface does not list, nor one the swapchain does not ask
      #[test]
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index 1563ca4e0d360c398967f91967aeacc7154dc5b5..f04d25411b729b749bc7673ac1c9c7fa30533d54 100644
+index 1563ca4e0d360c398967f91967aeacc7154dc5b5..c9759a48a9f3ba20a3fa987d62121befeafbfe0f 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
 @@ -6,7 +6,9 @@
@@ -2246,12 +2293,12 @@ index 1563ca4e0d360c398967f91967aeacc7154dc5b5..f04d25411b729b749bc7673ac1c9c7fa
 +/// On Android, the host's `ANativeWindow` for the window of the next display that opens one
 +/// (`native/android.rs`).
 +#[cfg(target_os = "android")]
-+pub use native::set_native_window;
++pub use native::{set_native_window, set_native_window_with_present_callback};
  pub use present::{Drawn, Presenter, VulkanTarget, WindowSystem};
  pub use screens::HostScreen;
  
 diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
-index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb51096319df0168a 100644
+index 25aa5744c6e51625255388ffc275e887c384a6bc..9629a3693fadd9685e1facb57717ee6f01f866ae 100644
 --- a/crates/reims-vgpu-window/src/native.rs
 +++ b/crates/reims-vgpu-window/src/native.rs
 @@ -12,7 +12,12 @@
@@ -2272,7 +2319,7 @@ index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb5109631
  use windows::{HOST_OS, compositor_device, window_system};
  
 +#[cfg(target_os = "android")]
-+pub use android::set_native_window;
++pub use android::{set_native_window, set_native_window_with_present_callback};
 +#[cfg(target_os = "android")]
 +pub(crate) use android::{
 +    Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, pointer_dropped,
@@ -2282,10 +2329,10 @@ index 25aa5744c6e51625255388ffc275e887c384a6bc..6421aaa3417b18763fad31ecb5109631
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f704147f5
+index 0000000000000000000000000000000000000000..c59e4c37c55267feb5859dfacf48e3b9fcbac72f
 --- /dev/null
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,382 @@
 +//! The window on Android: the host's own `ANativeWindow`, which a display is drawn into through
 +//! a Vulkan swapchain over it.
 +//!
@@ -2363,7 +2410,10 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +
 +/// The host's `ANativeWindow`, with a reference of the library's own, let go at its drop.
 +#[derive(Debug)]
-+struct NativeWindow(NonNull<c_void>);
++struct NativeWindow {
++    pointer: NonNull<c_void>,
++    present_callback: Option<extern "C" fn(u64)>,
++}
 +
 +// SAFETY: an `ANativeWindow` counts its references atomically and serializes its calls itself,
 +// so any thread may make them; the library's are the reads of its size and its release here,
@@ -2376,10 +2426,16 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +    /// # Safety
 +    ///
 +    /// `window` is a live `ANativeWindow`.
-+    unsafe fn acquire(window: NonNull<c_void>) -> NativeWindow {
++    unsafe fn acquire(
++        window: NonNull<c_void>,
++        present_callback: Option<extern "C" fn(u64)>,
++    ) -> NativeWindow {
 +        // SAFETY: the caller's.
 +        unsafe { ANativeWindow_acquire(window.as_ptr()) };
-+        NativeWindow(window)
++        NativeWindow {
++            pointer: window,
++            present_callback,
++        }
 +    }
 +
 +    /// Its size in pixels, width then height; 0 for a side the window does not answer.
@@ -2387,8 +2443,8 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +        // SAFETY: the window lives while this holds its reference.
 +        let (width, height) = unsafe {
 +            (
-+                ANativeWindow_getWidth(self.0.as_ptr()),
-+                ANativeWindow_getHeight(self.0.as_ptr()),
++                ANativeWindow_getWidth(self.pointer.as_ptr()),
++                ANativeWindow_getHeight(self.pointer.as_ptr()),
 +            )
 +        };
 +        (
@@ -2401,11 +2457,15 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +impl Drop for NativeWindow {
 +    fn drop(&mut self) {
 +        // SAFETY: the reference this took at its make.
-+        unsafe { ANativeWindow_release(self.0.as_ptr()) };
++        unsafe { ANativeWindow_release(self.pointer.as_ptr()) };
 +    }
 +}
 +
 +impl VulkanTarget for NativeWindow {
++    fn present_callback(&self) -> Option<extern "C" fn(u64)> {
++        self.present_callback
++    }
++
 +    /// A surface of the window (`vkCreateAndroidSurfaceKHR`, which `get_instance_proc_addr` looks
 +    /// up on `instance`): `None` where the instance has no such command (its loader lists no
 +    /// `VK_KHR_android_surface`) or makes none, which is logged.
@@ -2427,7 +2487,7 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +        // SAFETY: the command the loader answers for the name, whose signature is
 +        // `vkCreateAndroidSurfaceKHR`'s.
 +        let create: vk::PFN_vkCreateAndroidSurfaceKHR = unsafe { std::mem::transmute(found) };
-+        let info = vk::AndroidSurfaceCreateInfoKHR::default().window(self.0.as_ptr());
++        let info = vk::AndroidSurfaceCreateInfoKHR::default().window(self.pointer.as_ptr());
 +        let mut surface = vk::SurfaceKHR::null();
 +        // SAFETY: a valid create info naming the host's live window, which outlives the surface:
 +        // the render thread lets its reference go after its presenter (`run`), on a live
@@ -2468,8 +2528,23 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +///
 +/// `window` is null or a live `ANativeWindow`.
 +pub unsafe fn set_native_window(window: *mut c_void) {
++    // SAFETY: the caller's contract.
++    unsafe { set_native_window_with_present_callback(window, None) };
++}
++
++/// Gives the next window and its callback for submitted or completed presented-surface copies.
++/// The callback must be valid for the lifetime of the window and any in-flight draws.
++///
++/// # Safety
++///
++/// `window` is null or a live `ANativeWindow`.
++pub unsafe fn set_native_window_with_present_callback(
++    window: *mut c_void,
++    callback: Option<extern "C" fn(u64)>,
++) {
 +    // SAFETY: the caller's.
-+    let window = NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window) });
++    let window =
++        NonNull::new(window).map(|window| unsafe { NativeWindow::acquire(window, callback) });
 +    let pixels = window.as_ref().map(NativeWindow::pixels);
 +    let before = std::mem::replace(&mut *GIVEN.lock(), Given { window, pixels });
 +    // The release of one no display took, with the lock let go of.
@@ -2640,6 +2715,23 @@ index 0000000000000000000000000000000000000000..6f7df92b5f0003349e333bb62569528f
 +        .into_iter()
 +        .collect()
 +}
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index 135745dd660bc360e55a5a369fb3588c85281574..54f79ec005e2807f1ac71cbb9de18390ab18f228 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -105,6 +105,12 @@ pub trait FrameSink: Send + Sync {
+ /// What makes a window's Vulkan surface, on its render thread: on Linux SDL's window, on macOS
+ /// the window's `CAMetalLayer`.
+ pub trait VulkanTarget {
++    /// The Android window owner's callback for copies of presented guest surfaces.
++    #[cfg(target_os = "android")]
++    fn present_callback(&self) -> Option<extern "C" fn(u64)> {
++        None
++    }
++
+     /// The window's surface, made on `instance` (whose commands `get_instance_proc_addr`, the
+     /// loader's the instance was made with, looks up), which the caller owns from then on (and
+     /// destroys before its instance), or `None` where none is made.
 diff --git a/crates/reims-vgpu-window/src/told.rs b/crates/reims-vgpu-window/src/told.rs
 index af1fd2c36d254be7fd19ad4191bd177f13df541b..22c6b22ef6065cb06ad24eb69f7365c4dc3ca326 100644
 --- a/crates/reims-vgpu-window/src/told.rs
@@ -2654,7 +2746,7 @@ index af1fd2c36d254be7fd19ad4191bd177f13df541b..22c6b22ef6065cb06ad24eb69f7365c4
  )]
  pub(crate) fn none(why: &str) {
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e746bd12a 100644
+index 323eae85200036f6aad97056e62fc5b401729ee7..199196d06325edd5684347ebb36b5c4dad4e668b 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
 @@ -188,16 +188,16 @@ mod compile;
@@ -2695,6 +2787,70 @@ index 323eae85200036f6aad97056e62fc5b401729ee7..e46c9a0882257cf91aff07fb7ec36f4e
  }
  
  /// A graphics device's callbacks. `raise_interrupt` is called on the thread that posts the event
+@@ -2198,7 +2198,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                         );
+                         Error::HostResources
+                     })?;
+-                    let shown = presented.hold(found.texture, found.view, found.span, found.queued);
++                    let shown =
++                        presented.hold(found.texture, found.view, found.span, found.queued, 0);
+                     let _ = presented.swap(iosurface_id, Some(shown));
+                 }
+             }
+@@ -2539,6 +2540,9 @@ impl Creating {
+ /// may read it. A `BLOCK_RELEASE` of a block that meets the span is answered only once every hold
+ /// of it has gone ([`Presented::after_shown`]).
+ pub(crate) struct DisplayHold {
++    /// The control command that presented this exact texture, or zero for a restored hold.
++    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
++    present_seqno: u64,
+     /// The block the texture lies in, its offset and size; `None` for one in none.
+     span: Option<(u64, u64)>,
+     /// Given when the hold goes.
+@@ -2743,9 +2747,11 @@ impl<P: Platform> Presented<P> {
+         view: Arc<ShownView<P>>,
+         span: Option<(u64, u64)>,
+         queued: bool,
++        present_seqno: u64,
+     ) -> ShownTexture<P> {
+         fault_walk::name_role::<P>(Role::Presented, HostObject::Texture(&texture));
+         let hold = Arc::new(DisplayHold {
++            present_seqno,
+             span,
+             answers: Mutex::default(),
+             queued,
+@@ -2786,6 +2792,7 @@ impl<P: Platform> Presented<P> {
+             return answer;
+         }
+         let join = Arc::new(DisplayHold {
++            present_seqno: 0,
+             span: None,
+             answers: Mutex::new(vec![answer]),
+             queued: false,
+@@ -3027,6 +3034,14 @@ impl<P: Platform> Drop for HeldAnswers<P> {
+ }
+ 
+ impl<P: Platform> DrawnPresents<P> {
++    /// The control command for the texture this draw actually sampled, and whether all writes
++    /// to that texture run on the same queue as the draw.
++    #[cfg(target_os = "android")]
++    fn sampled_present(&self) -> Option<(u64, bool)> {
++        let hold = self.hold.as_ref()?;
++        (hold.present_seqno != 0).then_some((hold.present_seqno, hold.queued))
++    }
++
+     /// The draw reads the surface whose block `hold` holds: it holds it until it has finished.
+     pub(crate) fn reading(&mut self, hold: Arc<DisplayHold>) {
+         self.hold = Some(hold);
+@@ -5654,7 +5669,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                 reims_vgpu_vulkan::rt_platform::diag::presented(owner);
+                 // Its block is held from here, before the texture's destroy and the block's
+                 // release can come: the present shows it later.
+-                let shown = presented.hold(texture, view, span, queued);
++                let shown = presented.hold(texture, view, span, queued, answer.sequence_number());
+                 let color = staging.lock().take();
+                 self.presents.present(
+                     display,
 diff --git a/crates/reims-vgpu/src/graphics/av1.rs b/crates/reims-vgpu/src/graphics/av1.rs
 index 460a0aca8ea4e63df687d256f2da91ae5a4093ab..ebd8d332931d4366ad3a124516f5d06dcb2f2bb9 100644
 --- a/crates/reims-vgpu/src/graphics/av1.rs
@@ -2992,6 +3148,192 @@ index a5f38b6bf658d2dbb3dcc662df81c909f36a4cdd..8f16665ac3249055463bc3a106e4c130
      pub(crate) fn fail_next_pass(&mut self) {
          self.fail_passes += 1;
      }
+diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
+index 1e1a0e2b1ff0b0667c7b498858b1ab2503d7097c..705112b459f2dd3ad72cf58598cfe1d86b85abaf 100644
+--- a/crates/reims-vgpu/src/graphics/rt_window.rs
++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
+@@ -34,6 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use reims_vgpu_graphics::region::Region;
+ use reims_vgpu_vulkan::RtPlatform;
+ use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
++#[cfg(target_os = "android")]
++use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+ use reims_vgpu_vulkan::core::raise::OnFault;
+ use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
+ use reims_vgpu_vulkan::rt_platform::window_times;
+@@ -126,6 +128,8 @@ impl FrameSink for RtScanoutSink {
+             Ok(swapchain) => Some(Box::new(RtPresenter {
+                 draw: Arc::clone(&self.draw),
+                 swapchain,
++                #[cfg(target_os = "android")]
++                present_callback: target.present_callback(),
+             })),
+             Err(refused) => {
+                 log::warn!(
+@@ -170,6 +174,9 @@ struct RtPresenter {
+     draw: Arc<ScanoutDraw<RtPlatform>>,
+     /// The swapchain.
+     swapchain: RtSwapchain,
++    /// The host's callback for copies into this window.
++    #[cfg(target_os = "android")]
++    present_callback: Option<extern "C" fn(u64)>,
+ }
+ 
+ impl Presenter for RtPresenter {
+@@ -206,6 +213,29 @@ impl Presenter for RtPresenter {
+                 if !swapchain.encode_ready(frame, &command_buffer) {
+                     return None;
+                 }
++                #[cfg(target_os = "android")]
++                if let (Some(callback), Some((seqno, queued))) =
++                    (self.present_callback, presents.sampled_present())
++                {
++                    if queued {
++                        // encode_ready marked this as a drawable: rt schedules it after a
++                        // successful vkQueueSubmit2. The status check excludes scheduled
++                        // handlers drained at retirement after a failed submission.
++                        let _ = command_buffer.rt().add_scheduled_handler(move |draw| {
++                            if draw.status() == metal2vulkan_runtime::CommandBufferStatus::Scheduled
++                            {
++                                callback(seqno);
++                            }
++                        });
++                    } else {
++                        let copied = Box::new(move |info: CompletedInfo| {
++                            if info.status == CommandBufferStatus::COMPLETED {
++                                callback(seqno);
++                            }
++                        });
++                        no_catch(command_buffer.add_completed_handler(OnFault::Die, copied));
++                    }
++                }
+                 presents.after(&command_buffer);
+                 if window_times::on() {
+                     // Its GPU time, for the host's summary (the module doc).
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index f26c7b8db48f3008aea7274eeb67de5ef9a3e010..8eeaa5c5dc8e57abb9fe2294e53f0954d796b437 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -2105,6 +2105,7 @@ mod tests {
+         queued: bool,
+     ) -> std::sync::Weak<DisplayHold> {
+         let hold = Arc::new(DisplayHold {
++            present_seqno: 0,
+             span: None,
+             answers: Mutex::default(),
+             queued,
+@@ -2234,6 +2235,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::clone(&view),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -2969,6 +2971,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::default(),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -3181,6 +3184,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::clone(&view),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -3522,6 +3526,7 @@ mod tests {
+                 texture: surface.clone_ref(),
+                 view: Arc::clone(&view),
+                 hold: Arc::new(DisplayHold {
++                    present_seqno: 0,
+                     span: None,
+                     answers: Mutex::default(),
+                     queued: false,
+@@ -3656,6 +3661,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::clone(&view),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -3694,6 +3700,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::clone(&view),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -3801,6 +3808,7 @@ mod tests {
+                 texture: surface.clone_ref(),
+                 view: Arc::clone(&view),
+                 hold: Arc::new(DisplayHold {
++                    present_seqno: 0,
+                     span: None,
+                     answers: Mutex::default(),
+                     queued: false,
+@@ -3888,6 +3896,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::clone(&view),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -3936,6 +3945,7 @@ mod tests {
+             texture: surface.clone_ref(),
+             view: Arc::clone(&view),
+             hold: Arc::new(DisplayHold {
++                present_seqno: 0,
+                 span: None,
+                 answers: Mutex::default(),
+                 queued: false,
+@@ -4053,6 +4063,7 @@ mod tests {
+                 texture: texture.clone_ref(),
+                 view: Arc::default(),
+                 hold: Arc::new(DisplayHold {
++                    present_seqno: 0,
+                     span: None,
+                     answers: Mutex::default(),
+                     queued: false,
+@@ -4269,6 +4280,7 @@ mod tests {
+                     texture,
+                     view: Arc::default(),
+                     hold: Arc::new(DisplayHold {
++                        present_seqno: 0,
+                         span: None,
+                         answers: Mutex::default(),
+                         queued: false,
+@@ -4463,6 +4475,7 @@ mod tests {
+                         texture: Handle::clone_ref(&surface),
+                         view: Arc::default(),
+                         hold: Arc::new(DisplayHold {
++                            present_seqno: 0,
+                             span: None,
+                             answers: Mutex::default(),
+                             queued: false,
+@@ -4608,6 +4621,7 @@ mod tests {
+                 texture: Handle::clone_ref(&surface),
+                 view: Arc::default(),
+                 hold: Arc::new(DisplayHold {
++                    present_seqno: 0,
+                     span: None,
+                     answers: Mutex::default(),
+                     queued: false,
+@@ -4746,6 +4760,7 @@ mod tests {
+                 texture: surface(format),
+                 view: Arc::default(),
+                 hold: Arc::new(DisplayHold {
++                    present_seqno: 0,
+                     span: None,
+                     answers: Mutex::default(),
+                     queued: false,
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
 index 0e957b8474d4d15ce244dc55b2591fca38060d11..3073613d94e643f77f0b3eaaf1e1ffecbab79288 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
@@ -3363,13 +3705,16 @@ index 7846c4394f577f7f2622eb9391403e170b7df12a..ab433db6bce9722eb7a65110151c97d3
      buffer: &P::Buffer,
      planes: &[PlaneLayout; 2],
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index d17593527a56bab16cd988dfb6b4c81e8435a6d9..6d3a2681f750eaa62c4921b3f1f26f27e510e3eb 100644
+index d17593527a56bab16cd988dfb6b4c81e8435a6d9..c5795443a7d4127a968ace73bba0343445709212 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -58,6 +58,11 @@ pub use reims_vgpu_vulkan::RtPlatform;
+@@ -58,6 +58,14 @@ pub use reims_vgpu_vulkan::RtPlatform;
  
  /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
  pub type DefaultPlatform = RtPlatform;
++#[cfg(target_os = "android")]
++pub use reims_vgpu_window::set_native_window_with_present_callback
++    as set_android_native_window_with_present_callback;
 +/// On Android, gives the library the host's `ANativeWindow`, which the window of the next
 +/// device made with one draws into (`reims-vgpu-window`'s `native/android.rs`); the C API's
 +/// `rvg_android_set_native_window`.
