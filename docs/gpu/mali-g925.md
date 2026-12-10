@@ -205,6 +205,29 @@ A repeat starting at 58.3 °C averaged 112.2 FPS over 121.3 seconds, with the
 same 16.6 ms 95th-percentile interval and a 33.3 ms maximum. The device ended
 at 95.2 °C with throttling. The Android crash log was empty for this run as well.
 
+## In-place attachment read barriers
+
+For two-subpass passes with rasterization-order colour access, the first
+subpass orders loads and clears before the drawing subpass. The drawing
+subpass and pipelines order earlier fragments before input attachment reads.
+The encoder uses those dependencies for the implicit Metal framebuffer-fetch
+ordering and still emits barriers requested by the guest. Single-subpass
+passes keep the explicit barrier before a first draw that reads in place.
+
+During two Home Screen swipe runs, live counters showed 46,162 and 50,209
+in-place reads with one in-pass barrier per read. With this change, the next
+two runs showed 45,497 and 47,003 in-place reads and zero in-pass barriers.
+The baseline presented 112.8–113.2 FPS and used 8.15–8.85 CPU seconds in
+the GPU host during the 11-second CPU sample. The updated build presented
+114.1–114.8 FPS and used 8.00–8.23 CPU seconds. Only the GPU library differed
+between the APKs.
+
+The guest triangle, compute and IOSurface readbacks passed on Vivo. The
+framebuffer-fetch checks returned zero wrong pixels for a single attachment,
+three attachments with no seeding draw, overlapping tiled draws with colour 0
+loaded between passes, interleaved writes to colour 0, and a 30-draw
+1168×2528 pass over an IOSurface.
+
 ## Shared-buffer copy experiment
 
 A trial library compared 64-byte groups and reused the loaded values to merge
@@ -228,6 +251,13 @@ showed about 2.11 GB/s of writable-buffer comparisons and 2.47 MB/s of bytes
 copied into GPU buffers. The library reported 7.3 ms median and 10.0 ms
 99th-percentile GPU time per frame. The decoder was the host library's largest
 CPU consumer in the same interval.
+
+A later trial compared each 4 KiB page directly before taking a snapshot of
+any changed page, in both synchronization directions. Three baseline runs
+presented 113.1–114.6 FPS and used 7.46–8.14 CPU seconds in the GPU host
+over 11 seconds. The two trial runs presented 111.0 and 116.0 FPS and used
+7.28 and 8.02 CPU seconds. The device was restored to the baseline after the
+comparison.
 
 ## Importing GPU buffer memory on Android
 

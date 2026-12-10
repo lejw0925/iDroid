@@ -198,7 +198,10 @@ and already stay on GMEM on Adreno 840 (verified 0 errors in standalone testing)
 - **`VK_EXT_rasterization_order_attachment_access`**: Only active on own-inputs subpasses
   and pipelines, serializing only pixels covered by overlapping triangles within a single
   draw (required for Metal semantics).
-- **`!self.drew` barrier**: At most one on-chip `BY_REGION` barrier per own-inputs pass.
+- **In-pass barriers**: A two-subpass pass with rasterization-order colour access uses
+  its subpass dependencies and ordered fragments for implicit framebuffer-fetch reads.
+  The encoder still emits barriers requested by the guest. Single-subpass passes keep
+  the explicit barrier before a first draw that reads in place.
 
 ### Optional Future Bandwidth Optimization: `TRANSIENT_ATTACHMENT`
 
