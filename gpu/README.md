@@ -125,6 +125,7 @@ scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from th
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
 scripts/test-gpu.sh --script gpu/tests/stress.sh       # several at once, one killed in flight
 scripts/test-gpu.sh --script gpu/tests/kill.sh         # killed at points of its run
+scripts/test-gpu.sh --script gpu/tests/surface-close.sh # release IOSurface blocks after guest exit
 ```
 
 `test-gpu.sh` runs a program with a host of its own (its own socket and directory), this

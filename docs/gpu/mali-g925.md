@@ -171,6 +171,18 @@ the end, and the crash log contained no entries from the test.
 To exercise the host's sequence matching without the device, build and run
 `gpu/tests/present-copies.cpp` with a C++17 compiler and `-pthread`.
 
+## IOSurface cleanup after guest exit
+
+The host now waits for the GPU context's close before releasing that client's
+surface blocks. A guest that exits with a live texture can otherwise have
+its last block release refused, since the GPU context still references it.
+
+On Vivo, three consecutive IOSurface guest tests against one host reproduced
+three refused releases at successive offsets. With the corrected close order
+all three released successfully and reused the same region offset. The
+parallel triangle stress test also completed eight runs and closed all nine
+contexts, including the guest terminated in flight.
+
 ## GPU host wakeups
 
 Client call counts wake the GPU host's waiters when the last call of a closing

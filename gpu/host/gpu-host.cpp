@@ -1051,7 +1051,7 @@ class Host {
   }
 
   // The context's close, as the kext's at a process's end: its queues no longer watched and
-  // destroyed, its CONTEXT_CLOSE answered, then its id chunks and blocks free again.
+  // destroyed, its CONTEXT_CLOSE answered, then its surface holds, id chunks and blocks released.
   void close_context(Client& c) {
     std::vector<Queue> queues;
     std::map<uint64_t, uint64_t> blocks;
@@ -1063,7 +1063,6 @@ class Host {
       had = c.has_context;
     }
     if (!had) return;
-    surface_let_go_all(c);
     for (const Queue& q : queues) {
       RgfxObjectDestroy destroy = {};
       destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
@@ -1078,6 +1077,9 @@ class Host {
     const uint32_t status = status_of(reply);
     if (status != RGFX_STATUS_OK)
       say("context %u: its close was answered %u", c.context, status);
+    // The device rejects a final surface release while any live object lies over the block.
+    // A client that exited may still have such objects until CONTEXT_CLOSE retires them.
+    surface_let_go_all(c);
     std::lock_guard<std::mutex> hold(lock_);
     rgfxIdChunksHand(id_owners_, RGFX_RESOURCE_ID_SMALL_CHUNKS, &c, nullptr);
     blocks.swap(c.blocks);
