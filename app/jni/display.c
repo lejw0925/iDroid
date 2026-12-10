@@ -6,6 +6,7 @@
 // is copied: not into this process, not into a bitmap.
 //
 // Java (DisplayLink) says what the layer lies on and where; a thread here serves the link.
+#include <android/choreographer.h>
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
@@ -20,6 +21,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../kernel/display_link.h"
@@ -64,6 +66,89 @@ static struct Buffer g_buffers[kBuffers];
 static int g_started;
 static float g_rate;      // the pictures a second the layer gets at most (0: not said)
 static float g_rate_set;  // what the layer was last told
+
+struct FrameTimeline {
+  AVsyncId id;
+  int64_t deadline;
+  int64_t present;
+};
+
+// These entry points arrived in Android 13. The library also loads on Android 10–12.
+static struct {
+  void (*post)(AChoreographer*, AChoreographer_vsyncCallback, void*);
+  size_t (*count)(const AChoreographerFrameCallbackData*);
+  AVsyncId (*id)(const AChoreographerFrameCallbackData*, size_t);
+  int64_t (*deadline)(const AChoreographerFrameCallbackData*, size_t);
+  int64_t (*present)(const AChoreographerFrameCallbackData*, size_t);
+  void (*set)(ASurfaceTransaction*, AVsyncId);
+} g_timeline_api;
+static AChoreographer* g_choreographer;
+static int g_vsync_pending;
+static struct FrameTimeline g_timelines[8];
+static size_t g_timeline_count;
+static int64_t g_last_present;
+
+// Called on the panel's UI looper when attaching its SurfaceView (g_lock held).
+static void init_timelines(void) {
+  if (g_choreographer) return;
+  g_timeline_api.post = dlsym(RTLD_DEFAULT, "AChoreographer_postVsyncCallback");
+  g_timeline_api.count = dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelinesLength");
+  g_timeline_api.id = dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelineVsyncId");
+  g_timeline_api.deadline = dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelineDeadlineNanos");
+  g_timeline_api.present =
+      dlsym(RTLD_DEFAULT, "AChoreographerFrameCallbackData_getFrameTimelineExpectedPresentationTimeNanos");
+  g_timeline_api.set = dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameTimeline");
+  if (g_timeline_api.post && g_timeline_api.count && g_timeline_api.id &&
+      g_timeline_api.deadline && g_timeline_api.present && g_timeline_api.set)
+    g_choreographer = AChoreographer_getInstance();
+}
+
+static void on_vsync(const AChoreographerFrameCallbackData* data, void* context) {
+  (void)context;
+  pthread_mutex_lock(&g_lock);
+  g_vsync_pending = 0;
+  g_timeline_count = 0;
+  if (g_layer && g_shown && g_alpha > 0) {
+    size_t count = g_timeline_api.count(data);
+    size_t capacity = sizeof g_timelines / sizeof g_timelines[0];
+    g_timeline_count = count < capacity ? count : capacity;
+    for (size_t i = 0; i < g_timeline_count; ++i)
+      g_timelines[i] = (struct FrameTimeline){g_timeline_api.id(data, i), g_timeline_api.deadline(data, i),
+                                              g_timeline_api.present(data, i)};
+  }
+  pthread_mutex_unlock(&g_lock);
+}
+
+// Only frame arrivals request callbacks. Use the earliest unused slot with enough time to
+// latch the buffer and fall back to an ordinary transaction when none is close (g_lock held).
+static void set_timeline(ASurfaceTransaction* t) {
+  if (!g_choreographer || !g_shown || g_alpha <= 0) return;
+  if (!g_vsync_pending) {
+    g_vsync_pending = 1;
+    g_timeline_api.post(g_choreographer, on_vsync, NULL);
+  }
+  if (!g_timeline_count) return;
+
+  // Leave a little time for SurfaceFlinger to latch, and cap how far ahead we ask it to wait.
+  const int64_t latch_margin = 1800000;   // ns
+  const int64_t present_limit = 30000000;
+  const int64_t present_margin = 1000000;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  int64_t ns = now.tv_sec * INT64_C(1000000000) + now.tv_nsec;
+  const struct FrameTimeline* slot = NULL;
+  for (size_t i = 0; i < g_timeline_count; ++i) {
+    const struct FrameTimeline* f = &g_timelines[i];
+    if (f->deadline < ns + latch_margin || f->present <= g_last_present ||
+        f->present > ns + present_limit) continue;
+    if (!slot || f->present < slot->present) slot = f;
+  }
+  if (slot) {
+    g_last_present = slot->present;
+    g_timeline_api.set(t, slot->id);
+    ASurfaceTransaction_setDesiredPresentTime(t, slot->present - present_margin);
+  }
+}
 
 // The layer's frame rate goes with the next transaction where it changed (g_lock held). The
 // call is Android 11's, looked up: this library loads from 10.
@@ -149,6 +234,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
   ASurfaceTransaction* t = ASurfaceTransaction_create();
   if (buffer) {
     ASurfaceTransaction_setBuffer(t, g_layer->control, buffer, fence);
+    set_timeline(t);
     ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ARect source = {0, 0, (int32_t)width, (int32_t)height};
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
@@ -276,7 +362,10 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     g_layer = calloc(1, sizeof *g_layer);
     g_layer->control = control;
     g_layer->holds = 1;
+    init_timelines();
   }
+  g_timeline_count = 0;
+  g_last_present = 0;
   g_rate_set = 0;  // a new layer has no rate yet
   g_on_screen = 0;
   send_showing();

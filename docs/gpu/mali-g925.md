@@ -79,3 +79,29 @@ while images are still pending. The app now reports releases after the removal
 transaction completes. On Vivo, the GPU host observed one or two pending images
 when the layer disappeared, then received their releases while the panel was
 still hidden. Returning to the panel resumed presentation.
+
+## Android frame timelines
+
+On Android 13 and later, incoming GPU frames request a vsync callback. The app
+uses the earliest available presentation slot whose latch deadline is still at
+least 1.8 ms away. It leaves the transaction unscheduled when no unused slot
+falls within 30 ms. Android 10–12 submit frames as before.
+
+Four alternating Home Screen drag runs on the same Vivo compared scheduling on
+and off in the same build. The display was at 120 Hz. The device stayed below
+its thermal-throttling threshold during both runs with frame timelines enabled.
+
+| Frame timelines | Presented FPS | 95th-percentile interval | Longest interval |
+| --- | ---: | ---: | ---: |
+| Off, run 1 | 101.1 | 16.6 ms | 24.9 ms |
+| On, run 1 | 116.8 | 8.4 ms | 16.6 ms |
+| On, run 2 | 116.7 | 8.3 ms | 24.9 ms |
+| Off, run 2 | 91.5 | 16.6 ms | 25.0 ms |
+
+SurfaceFlinger's buffer-ready-to-present median increased from 11.2–11.8 ms to
+14.9–15.4 ms. That interval starts after the GPU finishes the frame and covers
+the wait for Android to present it.
+
+In a warmer comparison, a 19 ms lookahead gave 97.8–98.9 FPS and a median
+buffer-ready-to-present interval of 8.0–11.0 ms. At 30 ms, it gave 110.7–113.2
+FPS and 12.3–15.5 ms. Both settings reached thermal throttling during the drags.
