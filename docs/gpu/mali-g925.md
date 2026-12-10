@@ -40,3 +40,21 @@ wrong pixels for the plain 512×512 pass, the 1170×2532 three-attachment pass o
 an IOSurface, and the 256×256 tiled pass with colour 0 reused between rounds.
 The stress test completed eight triangle runs, including four in parallel and
 one after a guest was killed in flight. The host closed all nine contexts.
+
+## Frame pacing experiments
+
+Six later runs with the current frame delivery path presented 77.4–108.7 FPS.
+The interval median was 8.3–8.4 ms, the 95th percentile was 16.7–25.0 ms, and the
+longest interval was 33.4 ms. The GPU host sometimes sent about 120 frames per
+second while SurfaceFlinger presented fewer.
+
+A trial with SurfaceControl backpressure presented 91.5–96.2 FPS in the three
+warm runs. During boot the host reclaimed 29 images before it received their
+releases, so the trial was reverted.
+
+An 11-second Simpleperf call graph attributed 13.8–14.7% of the sampled user CPU
+time from the GPU host and backboardd to synchronizing guest pages copied for
+the GPU. A trial that compared pages before copying reduced the sampled time in
+that function to about 1.63 CPU seconds from 1.78–1.84. The matched swipe
+medians were 82.4 FPS with the original copy path and 82.7 FPS with the trial.
+The original copy path is used in the device build.
