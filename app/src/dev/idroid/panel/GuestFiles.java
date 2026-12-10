@@ -31,7 +31,8 @@ final class GuestFiles {
 
     static void install(Context c, File root) {
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
-        if (copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0) daemonJobs(c, root);
+        boolean hasDaemons = copy(c, "assets/daemons/", new File(root, "usr/libexec")) > 0;
+        daemonJobs(c, root, hasDaemons);
         shallowFramebuffer(root);
         registry(c, root);
     }
@@ -92,27 +93,24 @@ final class GuestFiles {
     }
 
     // fwprep owns the job cache, which a firmware install replaces.
-    private static void daemonJobs(Context c, File root) {
-        File cache = new File(root, "System/Library/xpc/launchd.plist");
+    private static void daemonJobs(Context c, File root, boolean hasDaemons) {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) {
+            if (hasDaemons) Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
+            return;
+        }
+        String[] command = hasDaemons
+                ? new String[] {fwprep.getPath(), "job", "-root", root.getPath()}
+                : new String[] {fwprep.getPath(), "job", "-root", root.getPath(), "-policy-only"};
         try {
-            // A binary plist keeps its strings as they are: the label is in it once the job is.
-            byte[] all = readAll(cache);
-            String jobs = new String(all, java.nio.charset.StandardCharsets.ISO_8859_1);
-            if (jobs.contains("dev.idroid.installd") &&
-                    jobs.contains("dev.idroid.dns") == new File(root, "usr/libexec/idroid-dns").exists()) return;
-            File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-            if (!fwprep.exists()) {
-                Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
-                return;
-            }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            Process p = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();
             if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) p.destroy();
             else if (p.exitValue() != 0) Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
         } catch (IOException e) {
-            Log.w(TAG, "cannot register guest daemons", e);
+            Log.w(TAG, "cannot update guest launchd jobs", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

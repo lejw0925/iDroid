@@ -287,10 +287,7 @@ func disableDaemons(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o644); err != nil {
+	if err := replaceFile(path, b); err != nil {
 		return err
 	}
 	return touch(filepath.Join(dir, "disabled.migrated"))

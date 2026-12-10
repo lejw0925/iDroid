@@ -67,6 +67,6 @@ func usage() {
        fwprep registry DEVICETREE OUT.bin
        fwprep registry -root DIR [DEVICETREE]
        fwprep data -root DIR -ikernel PATH [-lockscreen]
-       fwprep job -root DIR`)
+       fwprep job -root DIR [-policy-only]`)
 	os.Exit(2)
 }

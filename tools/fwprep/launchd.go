@@ -12,9 +12,8 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
-// launchdCoreKeepLabels changes so existing roots automatically re-prune from
-// launchd.plist.orig on the next `fwprep data`.
+// Bump whenever the launchd policy changes so existing roots re-prune from
+// launchd.plist.orig on the next `fwprep job` or `fwprep data`.
 const launchdPruneVersion = "p1-2-v5\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
@@ -246,21 +245,22 @@ var launchdDisabledLabels = []string{
 
 // Daemons an earlier prune disabled that apps turned out to need: disableDaemons takes them
 // out of disabled.plist again on roots that have them there.
-//   com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
-//   crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
-//   com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
-//   10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
-//   videos kept the screen black for about 25 s.
-//   com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
-//   a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
-//   tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
-//   and the boot stays on the Apple logo (issue #43).
-//   com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
-//   the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
-//   wallpaper, ever.
-//   com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
-//   that dictation's availability changed, and asks again each time: a processor kept busy
-//   for as long as iOS runs.
+//
+//	com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
+//	crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
+//	com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
+//	10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
+//	videos kept the screen black for about 25 s.
+//	com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
+//	a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
+//	tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
+//	and the boot stays on the Apple logo (issue #43).
+//	com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
+//	the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
+//	wallpaper, ever.
+//	com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
+//	that dictation's availability changed, and asks again each time: a processor kept busy
+//	for as long as iOS runs.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -355,12 +355,7 @@ func pruneLaunchdCache(root string) error {
 		if err != nil {
 			return fmt.Errorf("read launchd.plist: %w", err)
 		}
-		tmp := origPath + ".tmp"
-		if err := os.WriteFile(tmp, origBytes, 0o644); err != nil {
-			return fmt.Errorf("backup launchd.plist: %w", err)
-		}
-		if err := os.Rename(tmp, origPath); err != nil {
-			os.Remove(tmp)
+		if err := replaceFile(origPath, origBytes); err != nil {
 			return fmt.Errorf("commit launchd.plist.orig: %w", err)
 		}
 	} else {
@@ -376,21 +371,44 @@ func pruneLaunchdCache(root string) error {
 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
 	}
 
+	// Keep jobs added to an installed root since the firmware cache was saved.
+	// Existing firmware jobs get the current policy from their original definitions.
+	originalJobs, _ := doc["LaunchDaemons"].(map[string]any)
+	localJobs := map[string]any{}
+	if originalJobs != nil {
+		current, err := os.ReadFile(cachePath)
+		if err != nil {
+			return fmt.Errorf("read installed launchd.plist: %w", err)
+		}
+		var installed map[string]any
+		if _, err := plist.Unmarshal(current, &installed); err != nil {
+			return fmt.Errorf("unmarshal installed launchd.plist: %w", err)
+		}
+		jobs, _ := installed["LaunchDaemons"].(map[string]any)
+		for key, job := range jobs {
+			if _, exists := originalJobs[key]; !exists {
+				localJobs[key] = job
+			}
+		}
+	}
 	pruneLaunchdDoc(doc)
+	for key, job := range localJobs {
+		originalJobs[key] = job
+	}
 
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
 	if err != nil {
 		return fmt.Errorf("marshal launchd.plist: %w", err)
 	}
-	tmp := cachePath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return fmt.Errorf("write launchd.plist: %w", err)
-	}
-	if err := os.Rename(tmp, cachePath); err != nil {
-		os.Remove(tmp)
+	if err := replaceFile(cachePath, out); err != nil {
 		return fmt.Errorf("replace launchd.plist: %w", err)
 	}
-	return os.WriteFile(stampPath, []byte(launchdPruneVersion), 0o644)
+	// An older root has the old policy in two places. Update the Data volume
+	// before stamping the migration so a failed write is retried on next boot.
+	if err := disableDaemons(filepath.Join(root, "private/var/db/com.apple.xpc.launchd")); err != nil {
+		return err
+	}
+	return replaceFile(stampPath, []byte(launchdPruneVersion))
 }
 
 func pruneLaunchdDoc(doc map[string]any) {
@@ -504,9 +522,22 @@ func ensureOwnJobs(root string) error {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
+	policyOnly := fl.Bool("policy-only", false, "update the firmware job policy without registering iDroid daemons")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
+	}
+	// Only revisit firmware jobs if fwprep previously saved an original cache.
+	// Roots without one can still register iDroid's own jobs as before.
+	if _, err := os.Stat(filepath.Join(*root, "System/Library/xpc/launchd.plist.orig")); err == nil {
+		if err := pruneLaunchdCache(*root); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if *policyOnly {
+		return nil
 	}
 	return ensureOwnJobs(*root)
 }
