@@ -43,7 +43,8 @@ def read_message(s):
     magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
     if magic == POWER:
         return "power", bool(a)
-    assert magic == FRAME, hex(magic)
+    if magic != FRAME:
+        raise ValueError(f"unexpected panel message {magic:#x}")
     return "frame", (a, b, c, recv_exact(s, a * b * 4))
 
 
@@ -54,6 +55,7 @@ class Frames(threading.Thread):
         super().__init__(daemon=True)
         self.sock, self.cond = sock, threading.Condition()
         self.last, self.count, self.at, self.keep, self.on = None, 0, 0.0, None, None
+        self.failure = None
 
     def run(self):
         try:
@@ -67,18 +69,32 @@ class Frames(threading.Thread):
                         if self.keep is not None:
                             self.keep.append(f)
                     self.cond.notify_all()
-        except (EOFError, OSError):
+        except (EOFError, OSError, ValueError) as error:
             with self.cond:
+                self.failure = error
                 self.cond.notify_all()
+
+    def wait_for_power(self, awake=False):
+        with self.cond:
+            def ready():
+                return self.on is True if awake else self.on is not None
+
+            if not self.cond.wait_for(lambda: ready() or self.failure, 5):
+                raise TimeoutError("panel did not wake" if awake else "panel sent no power state")
+            if not ready():
+                raise self.failure
+            return self.on
 
     def settled(self, quiet):
         """The newest frame once none has arrived for `quiet` seconds, or after twice that
         if the screen keeps animating."""
         with self.cond:
-            while self.last is None:
-                self.cond.wait()
+            if not self.cond.wait_for(lambda: self.last is not None or self.failure, 30):
+                raise TimeoutError("panel sent no frame")
+            if self.last is None:
+                raise self.failure
             end = time.time() + 2 * quiet
-            while time.time() - self.at < quiet and time.time() < end:
+            while not self.failure and time.time() - self.at < quiet and time.time() < end:
                 self.cond.wait(min(quiet - (time.time() - self.at), end - time.time()) + 0.01)
             return self.last
 
@@ -184,16 +200,11 @@ def main(argv):
             touch(s, 2, x2, y2)
             acted = True
         elif cmd == "wake":  # the side button, if the panel is off
-            with frames.cond:
-                while frames.on is None:
-                    frames.cond.wait()
-                on = frames.on
-            if not on:
+            if not frames.wait_for_power():
                 for down in (1, 0):
                     s.sendall(struct.pack("<5I", KEY, 0x0C, 0x30, down, 0))
                     time.sleep(0.08)
-                with frames.cond:
-                    frames.cond.wait_for(lambda: frames.on, 5)
+                frames.wait_for_power(awake=True)
             acted = True
             i += 1
         elif cmd == "key":
@@ -243,4 +254,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except (EOFError, OSError, ValueError) as error:
+        sys.exit(str(error))

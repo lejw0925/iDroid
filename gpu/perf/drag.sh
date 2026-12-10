@@ -32,7 +32,7 @@ fi
 w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
 x() { echo $(($1 * w / 1220)); }
 y() { echo $(($1 * h / 2656)); }
-bash "$P" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2 key home sleep 1.5 > /dev/null 2>&1
+bash "$P" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2 key home sleep 1.5 > /dev/null || exit 1
 left="input swipe $(x 900) $(y 1328) $(x 300) $(y 1328)"
 right="input swipe $(x 300) $(y 1328) $(x 900) $(y 1328)"
 if [ "${1:-home}" = settings ]; then
