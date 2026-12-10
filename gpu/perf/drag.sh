@@ -1,9 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# drag.sh [home|settings|flick|ends]: drags between Home Screen pages (or scrolls Settings; flick:
-# flings the pages, a tenth of a second each way with the finger off in between; ends: flings
-# three times one way and three times back, past the last page and the first) and prints
+# drag.sh [home|settings|flick|ends] [repeats]
+# Drags between Home Screen pages or scrolls Settings. In flick mode each swipe takes a tenth
+# of a second. In ends mode, fixed-length sequences fling past the last and first pages. Prints
 # what ikernel logged of its swaps meanwhile (--log frames), the frames SurfaceFlinger put on
 # the glass for the panel's layer, and the GPU's clock and load.
 # The drags go through Android's own input, as a finger's do: some vendors only raise their
@@ -14,6 +14,12 @@
 # `frames`, as after boot-wait.sh).
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../env.sh"
+mode=${1:-home}
+repeats=${2:-4}
+if [[ ! "$repeats" =~ ^[1-9][0-9]*$ || ( "$mode" = ends && $# -ge 2 ) ]]; then
+  echo "drag.sh: repeats must be a positive integer and apply to home, settings, or flick" >&2
+  exit 2
+fi
 gpu_target
 P=$REPO/scripts/panel.sh
 OUT=$GPU_OUT
@@ -35,15 +41,15 @@ y() { echo $(($1 * h / 2656)); }
 bash "$P" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2 key home sleep 1.5 > /dev/null || exit 1
 left="input swipe $(x 900) $(y 1328) $(x 300) $(y 1328)"
 right="input swipe $(x 300) $(y 1328) $(x 900) $(y 1328)"
-if [ "${1:-home}" = settings ]; then
+if [ "$mode" = settings ]; then
   bash "$P" tap 0.615 0.69 sleep 3 > /dev/null 2>&1
-  SW="for i in 1 2 3 4; do input swipe $(x 610) $(y 1900) $(x 610) $(y 800) 500; input swipe $(x 610) $(y 800) $(x 610) $(y 1900) 500; done"
-elif [ "${1:-home}" = flick ]; then
-  SW="for i in 1 2 3 4; do $left 100; sleep 0.35; $right 100; sleep 0.35; done"
-elif [ "${1:-home}" = ends ]; then
+  SW="for i in \$(seq $repeats); do input swipe $(x 610) $(y 1900) $(x 610) $(y 800) 500; input swipe $(x 610) $(y 800) $(x 610) $(y 1900) 500; done"
+elif [ "$mode" = flick ]; then
+  SW="for i in \$(seq $repeats); do $left 100; sleep 0.35; $right 100; sleep 0.35; done"
+elif [ "$mode" = ends ]; then
   SW="for i in 1 2 3; do $left 100; sleep 0.6; done; for i in 1 2 3 4; do $right 100; sleep 0.6; done"
 else
-  SW="for i in 1 2 3 4; do input swipe $(x 1037) $(y 1328) $(x 183) $(y 1328) 500; input swipe $(x 183) $(y 1328) $(x 1037) $(y 1328) 500; done"
+  SW="for i in \$(seq $repeats); do input swipe $(x 1037) $(y 1328) $(x 183) $(y 1328) 500; input swipe $(x 183) $(y 1328) $(x 1037) $(y 1328) 500; done"
 fi
 L=$(adb shell "dumpsys SurfaceFlinger --list | grep -a -o 'iDroid panel#[0-9]*' | head -1")
 if [ -z "$L" ]; then
@@ -95,5 +101,5 @@ dsh "grep -a 'frames:' $IOS_LOG | tail -n +$(("${n0:-0}"+1)) | cut -c1-${WIDTH:-
 dsh "grep -a 'frames to the app' $HOST_LOG | tail -n +$(("${h0:-0}"+1))"
 python3 "$HERE/frame-timing.py" "$L" "$OUT/latency.txt" "$OUT/timestats-before.txt" "$OUT/timestats-after.txt"
 result=$?
-[ "${1:-home}" = settings ] && bash "$P" key home > /dev/null 2>&1
+[ "$mode" = settings ] && bash "$P" key home > /dev/null 2>&1
 exit "$result"

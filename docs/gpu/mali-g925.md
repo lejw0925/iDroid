@@ -39,6 +39,16 @@ and a 91.3 ms maximum. The final 126 intervals of that same drag were 113.2 FPS
 with a 24.9 ms maximum. A Settings scroll captured 417 intervals at 99.3 FPS,
 with a 16.6 ms 95th percentile and a 33.2 ms maximum.
 
+After 12 seconds of idle, the first second of swipes contained 91 and 102
+presents in two runs. A series that followed immediately after the first
+run had 110 presents in its first second. All three reached 116 presents in
+the third second. Android reported a 120 Hz mode before and after each run.
+
+`gpu/perf/drag.sh home 110` captured 13,126 intervals over 116.6 seconds on the
+same build, averaging 112.6 FPS. The 95th-percentile interval was 16.6 ms and
+the longest was 91.3 ms. The thermal HAL reported 54.6 °C at the start and
+91.8 °C with throttling at the end. The Android crash log was empty for the run.
+
 ## GPU tests on the device
 
 The guest's triangle readback and compute checks passed, as did the IOSurface

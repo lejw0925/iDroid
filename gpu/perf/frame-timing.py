@@ -69,7 +69,8 @@ def main(layer, recent, before, after):
         print("glass: no measurable presentation intervals", file=sys.stderr)
         return 1
     slow = sum(n for ms, n in gaps.items() if ms >= 100)
-    print(f"glass ({origin}, {count} intervals): {1000 * count / elapsed_ms:.1f} fps, "
+    print(f"glass ({origin}, {count} intervals): {1000 * count / elapsed_ms:.1f} fps "
+          f"over {elapsed_ms / 1000:.1f} s, "
           f"p50 {percentile(gaps, 0.5):.1f} ms, p95 {percentile(gaps, 0.95):.1f} ms, "
           f"max {max(gaps):.1f} ms, {slow} intervals ≥100 ms")
     return 0

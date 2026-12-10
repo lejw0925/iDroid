@@ -168,6 +168,7 @@ gpu/perf/boot-wait.sh           # boots with --log frames, opens the app, unlock
 gpu/perf/cpu.sh                 # until it shows the system quiet (a few minutes)
 gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls Settings,
                                 # `flick` flings the pages, `ends` flings past the last and first
+gpu/perf/drag.sh home 110       # about two minutes of repeated swipes
 ```
 
 All three take `IDROID_TARGET`. With `app`, set `IDROID_PACKAGE` to select a local
@@ -180,6 +181,7 @@ presentation intervals. It samples the panel layer's latency history throughout 
 drag and counts each interval once. On devices that leave the history empty, it
 estimates presentation timing from that layer's TimeStats histogram. The swipe
 coordinates scale to the display. The Settings test assumes the initial icon layout.
+Pass a repeat count after `home`, `settings`, or `flick` to run a longer test.
 The script needs root on devices where the ADB shell lacks input injection permission.
 
 Things that make the numbers lie: a system just booted (busy for minutes); a warm phone
