@@ -2,7 +2,7 @@
 
 # Sourced by the scripts that set a device up. Where iOS lives on the device:
 #   IDROID_TARGET=shell (default)  /data/local/tmp/idroid, run by adb's shell user
-#   IDROID_TARGET=app              the app's data directory, run by the app (dev.idroid.panel)
+#   IDROID_TARGET=app              the app's data directory, run by IDROID_PACKAGE
 #   IDROID_TARGET=local            no device: this machine, which has to be arm64 Linux (ikernel
 #                                  needs nothing of Android's but the kernel). The directory is
 #                                  IDROID_LOCAL_DIR (work/local by default), run by this user;
@@ -22,7 +22,10 @@
 # run from there as the app's user (run-as may execute the app's files, the app itself may
 # not), beside the package's.
 export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
-PKG=dev.idroid.panel
+PKG=${IDROID_PACKAGE:-dev.idroid.panel}
+case "$PKG" in
+  *[!a-zA-Z0-9_.]*) echo "invalid IDROID_PACKAGE: $PKG" >&2; exit 1 ;;
+esac
 STAGE=/data/local/tmp/idroid
 case "${IDROID_TARGET:-shell}" in
   shell|app|local) ;;
@@ -61,6 +64,9 @@ else
   dpush() { adb push -q "$1" "$2" >/dev/null; }
 fi
 dsh() { printf '%s\n' "$1" | adb shell $AS sh; }
+dstart() {
+  adb shell am start -n "$PKG/${IDROID_ACTIVITY:-dev.idroid.panel.MainActivity}"
+}
 dput() {
   [ "$(dsh "md5sum '$2' 2>/dev/null" | cut -d' ' -f1)" = "$(md5 -q "$1" 2>/dev/null || md5sum "$1" | cut -d' ' -f1)" ] && return 0
   adb push -q "$1" "/data/local/tmp/idroid-push.$$" >/dev/null

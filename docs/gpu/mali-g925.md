@@ -1,0 +1,33 @@
+# Mali-G925 on the Vivo X200 Pro mini
+
+The tested device is a V2419A with the MT6991 SoC, Android 15, Mali-G925-Immortalis MC12,
+and the r49p1 vendor Vulkan driver. The app booted an existing iOS 27.2.1 (24B156)
+volume and used the system Vulkan driver. The host opened GPU clients for backboardd,
+SpringBoard, and MercuryPosterEx. The Home Screen's app icons rendered.
+
+This driver omits `VK_EXT_robustness2` and several optional shader features. The
+runtime enables those features when reported and backs unbound descriptors with
+initialized Vulkan resources when the device lacks null descriptors. The fallback
+resources have specific image types and formats. A shader that accesses an unbound
+slot as an incompatible type or format can still produce undefined results.
+The change is based on upstream iDroid pull requests
+[#115](https://github.com/tiann/iDroid/pull/115), [#64](https://github.com/tiann/iDroid/pull/64),
+and [#94](https://github.com/tiann/iDroid/pull/94).
+
+## Home Screen drag
+
+`gpu/perf/drag.sh home` measures the panel layer's actual presentation timestamps.
+Each row uses the most recent 125 intervals after the same repeated swipe sequence.
+The previous APK capped its guest at 60 Hz. The new build passed 120 Hz to the
+guest on this display. These results compare the two app builds end to end.
+
+| Build | Presented FPS | Median interval | 95th percentile | Longest interval |
+| --- | ---: | ---: | ---: | ---: |
+| Previous installed APK | 56.5 | 16.6 ms | 33.2 ms | 49.9 ms |
+| New build, run 1 | 97.6 | 8.3 ms | 16.6 ms | 25.0 ms |
+| New build, run 2 | 89.5 | 8.3 ms | 24.9 ms | 25.0 ms |
+| New build, run 3 | 87.9 | 8.3 ms | 16.7 ms | 33.3 ms |
+
+The new build's logs contained no Mali group fatal errors or pipeline refusals
+during these runs. The host recorded command buffers above the 8.33 ms budget
+during the drags. Results cover this volume and workload.

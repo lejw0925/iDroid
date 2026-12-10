@@ -170,13 +170,16 @@ gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls 
                                 # `flick` flings the pages, `ends` flings past the last and first
 ```
 
-All three take `IDROID_TARGET`: with `app`, `boot-wait.sh` has the app boot its own
-system anew (the frame log through `files/ikernel.args`, for that boot), and the other
-two read the app's log and processes.
+All three take `IDROID_TARGET`. With `app`, set `IDROID_PACKAGE` to select a local
+build installed under another package name, and `IDROID_ACTIVITY` if that build also
+moved `MainActivity` to another Java package. `boot-wait.sh` restarts the guest with
+frame logging in `files/ikernel.args`. The other scripts read the app's logs and processes.
 
-`drag.sh` prints ikernel's swaps a second and the frames on the glass. It needs root on
-the phone, and its coordinates are one phone's. On that phone (120 Hz) a page drag shows
-100 to 108 frames a second and a scroll in Settings 111.
+`drag.sh` prints guest swaps, GPU host submissions to the app, and SurfaceFlinger
+presentation intervals. On devices that leave the layer's latency history empty, it
+estimates presentation timing from that layer's TimeStats histogram. The swipe
+coordinates scale to the display. The Settings test assumes the initial icon layout.
+The script needs root on devices where the ADB shell lacks input injection permission.
 
 Things that make the numbers lie: a system just booted (busy for minutes); a warm phone
 (it holds its processors' clocks down); a vendor that caps the refresh rate (MIUI: 60 Hz

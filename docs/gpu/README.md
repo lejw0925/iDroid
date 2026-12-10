@@ -7,6 +7,8 @@ drivers). For build instructions, architecture overview, and test commands, see
 
 ## Documents
 
+- [Mali-G925 on the Vivo X200 Pro mini](mali-g925.md) records the Vulkan compatibility
+  changes, on-device checks, and presentation timings.
 - [In-place attachment reads (`[[color(n)]]`) on Adreno](in-place-attachment-reads.md) —
   root-cause analysis of the App Library / Today View speckle on Adreno 840 (four stacked
   causes, including the Qualcomm FlexRender single-subpass bug), the four-part fix in
