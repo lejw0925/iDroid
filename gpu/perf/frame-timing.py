@@ -23,16 +23,27 @@ def histogram(path, layer):
 
 
 def latency(path):
-    """Read actual present timestamps from the layer's recent frame history."""
-    times = set()
-    for line in path.read_text().splitlines()[1:]:
-        columns = line.split()
-        if len(columns) == 3 and columns[1].isdigit():
-            present = int(columns[1])
-            if 0 < present < (1 << 62):
-                times.add(present)
-    times = sorted(times)
-    return Counter((b - a) / 1e6 for a, b in zip(times, times[1:]))
+    """Read distinct present timestamps from all snapshots of the layer's frame history."""
+    gaps = Counter()
+    previous_end = 0
+    # Each snapshot starts with the refresh period on a line of its own.
+    for snapshot in re.split(r"^\d+[ \t]*$", path.read_text(), flags=re.M):
+        times = set()
+        for line in snapshot.splitlines():
+            columns = line.split()
+            if len(columns) == 3 and columns[1].isdigit():
+                present = int(columns[1])
+                if 0 < present < (1 << 62):
+                    times.add(present)
+        new_times = sorted(present for present in times if present > previous_end)
+        if not new_times:
+            continue
+        # Only connect overlapping snapshots. A missed poll can let the ring overwrite data.
+        if previous_end in times:
+            new_times.insert(0, previous_end)
+        gaps.update((b - a) / 1e6 for a, b in zip(new_times, new_times[1:]))
+        previous_end = new_times[-1]
+    return gaps
 
 
 def percentile(counts, fraction):
@@ -45,7 +56,7 @@ def percentile(counts, fraction):
 
 def main(layer, recent, before, after):
     gaps = latency(recent)
-    origin = "recent latency history"
+    origin = "SurfaceFlinger latency history"
     if not gaps:
         previous = histogram(before, layer)
         current = histogram(after, layer)

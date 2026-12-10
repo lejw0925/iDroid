@@ -17,7 +17,8 @@ and [#94](https://github.com/tiann/iDroid/pull/94).
 ## Home Screen drag
 
 `gpu/perf/drag.sh home` measures the panel layer's actual presentation timestamps.
-Each row uses the most recent 125 intervals after the same repeated swipe sequence.
+The historical measurements below used the final 125 intervals after the same
+repeated swipe sequence. The script now samples throughout the sequence.
 The previous APK capped its guest at 60 Hz. The new build passed 120 Hz to the
 guest on this display. These results compare the two app builds end to end.
 
@@ -31,6 +32,12 @@ guest on this display. These results compare the two app builds end to end.
 The new build's logs contained no Mali group fatal errors or pipeline refusals
 during these runs. The host recorded command buffers above the 8.33 ms budget
 during the drags. Results cover this volume and workload.
+
+On the tested build with per-client GPU notifications, polling throughout one
+Home Screen drag captured 383 intervals at 88.5 FPS, with a 19.3 ms 95th percentile
+and a 91.3 ms maximum. The final 126 intervals of that same drag were 113.2 FPS
+with a 24.9 ms maximum. A Settings scroll captured 417 intervals at 99.3 FPS,
+with a 16.6 ms 95th percentile and a 33.2 ms maximum.
 
 ## GPU tests on the device
 
@@ -187,3 +194,21 @@ crash log contained no entries from the test.
 A repeat starting at 58.3 °C averaged 112.2 FPS over 121.3 seconds, with the
 same 16.6 ms 95th-percentile interval and a 33.3 ms maximum. The device ended
 at 95.2 °C with throttling. The Android crash log was empty for this run as well.
+
+## Shared-buffer copy experiment
+
+A trial library compared 64-byte groups and reused the loaded values to merge
+changed bytes. In a synthetic 256-page workload with one changed word per page,
+the group scan took 159 ns per page, compared with 418 ns for the existing
+scan. With a 16 MiB set of unchanged pages, it took 298 ns per page, compared
+with 240 ns for the existing scan.
+
+Only the GPU library differed between the comparison APKs. On the Home Screen,
+the two 11-second Simpleperf profiles attributed about 1.85 CPU seconds each
+to synchronizing CPU writes into GPU buffers. Short swipe runs measured
+111.5–114.1 FPS with the existing implementation and 113.9–114.2 FPS with the
+candidate. The candidate averaged 113.5 FPS
+over 121.5 seconds of repeated swipes starting at 58.1 °C. Its 95th-percentile
+interval was 16.6 ms, its longest was 33.2 ms, and the crash log was empty.
+The device ended at 95.0 °C with throttling. The tested build was restored to
+the existing copy implementation after the experiment.

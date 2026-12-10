@@ -54,6 +54,22 @@ n0=$(dsh "grep -a -c 'frames:' $IOS_LOG")
 h0=$(dsh "grep -a -c 'frames to the app' $HOST_LOG")
 adb shell dumpsys SurfaceFlinger --timestats -dump -maxlayers 250 > "$OUT/timestats-before.txt"
 adb shell "dumpsys SurfaceFlinger --latency-clear '$L'" > /dev/null
+# SurfaceFlinger keeps only a short history per layer. Sample it throughout the drag, while
+# successive snapshots still overlap at 120 Hz. frame-timing.py deduplicates the timestamps.
+latency() { adb shell "dumpsys SurfaceFlinger --latency '$L'"; }
+: > "$OUT/latency.txt"
+(
+  while :; do
+    snapshot=$(latency) && printf '%s\n' "$snapshot"
+    sleep 0.4
+  done
+) >> "$OUT/latency.txt" &
+latency_sampler=$!
+stop_latency_sampler() {
+  kill "$latency_sampler" 2>/dev/null || true
+  wait "$latency_sampler" 2>/dev/null || true
+}
+trap stop_latency_sampler EXIT
 root=()
 [ "$(adb shell id -u)" = 0 ] || root=(su -c)
 rootsh() { printf '%s\n' "$1" | adb shell "${root[@]}" sh; }
@@ -67,7 +83,9 @@ if ! rootsh "$SW"; then
   echo "drag.sh: input failed" >&2
   exit 1
 fi
-adb shell "dumpsys SurfaceFlinger --latency '$L'" > "$OUT/latency.txt"
+stop_latency_sampler
+trap - EXIT
+latency >> "$OUT/latency.txt"
 adb shell dumpsys SurfaceFlinger --timestats -dump -maxlayers 250 > "$OUT/timestats-after.txt"
 if [ -n "${sampler:-}" ]; then
   wait "$sampler"

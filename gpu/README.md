@@ -176,7 +176,8 @@ moved `MainActivity` to another Java package. `boot-wait.sh` restarts the guest 
 frame logging in `files/ikernel.args`. The other scripts read the app's logs and processes.
 
 `drag.sh` prints guest swaps, GPU host submissions to the app, and SurfaceFlinger
-presentation intervals. On devices that leave the layer's latency history empty, it
+presentation intervals. It samples the panel layer's latency history throughout the
+drag and counts each interval once. On devices that leave the history empty, it
 estimates presentation timing from that layer's TimeStats histogram. The swipe
 coordinates scale to the display. The Settings test assumes the initial icon layout.
 The script needs root on devices where the ADB shell lacks input injection permission.
