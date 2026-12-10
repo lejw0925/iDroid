@@ -177,3 +177,9 @@ Giving each GPU client its own completion notification further reduced the
 host's context switches from 127,559–127,691 to 99,024–103,211 in a second
 four-run comparison. Host CPU time fell from 8.56–8.99 to 7.84–8.54 seconds.
 Presentation rates ranged from 112.8 to 114.6 FPS across all four runs.
+
+The installed build with per-client notifications averaged 110.6 FPS over
+121.7 seconds of continuous Home Screen swipes. The 95th-percentile interval
+was 16.6 ms and the longest was 33.2 ms. CPU/GPU temperature went from 83.3 °C
+to 95.5 °C, and the thermal HAL reported throttling at the end. The Android
+crash log contained no entries from the test.
