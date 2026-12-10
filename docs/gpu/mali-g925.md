@@ -153,3 +153,15 @@ the end, and the crash log contained no entries from the test.
 
 To exercise the host's sequence matching without the device, build and run
 `gpu/tests/present-copies.cpp` with a C++17 compiler and `-pthread`.
+
+## GPU host wakeups
+
+Client call counts wake the GPU host's waiters when the last call of a closing
+client returns. Queue removals still wake surface readers waiting on those
+queues.
+
+In four alternating 11-second measurements while dragging the Home Screen,
+the GPU host used 8.40–8.55 CPU seconds with this change, down from 9.04–9.44.
+Its context switches fell from 159,247–174,828 to 124,770–128,094. Actual
+presentation rates overlapped at 113.6–114.5 FPS and 113.7–115.0 FPS. All
+four runs started below the thermal limit and were throttled by the end.

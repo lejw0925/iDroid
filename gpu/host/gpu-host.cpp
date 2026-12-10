@@ -1057,6 +1057,7 @@ class Host {
     {
       std::lock_guard<std::mutex> hold(lock_);
       queues.swap(c.queues);
+      if (!queues.empty()) changed_.notify_all();
       had = c.has_context;
     }
     if (!had) return;
@@ -1139,6 +1140,7 @@ class Host {
                              [&](const Queue& q) { return q.create.obj_id == obj_id; });
       if (it == c.queues.end()) return false;
       c.queues.erase(it);
+      changed_.notify_all();
     }
     RgfxObjectDestroy destroy = {};
     destroy.header.type = RGFX_CMD_OBJECT_DESTROY;
@@ -1159,8 +1161,8 @@ class Host {
     const uint64_t took =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count();
     std::lock_guard<std::mutex> hold(lock_);
-    c.calls--;
-    changed_.notify_all();
+    // Only detach waits for the call count, after marking the client closed.
+    if (--c.calls == 0 && c.closed) changed_.notify_all();
     if (g_verbose) note_call(c, rq.op, rq.selector, took);
     return r;
   }
@@ -1315,12 +1317,13 @@ class Host {
           // No longer the client's to name. A queue whose ring lies in it is the client's to
           // destroy first; one left is no longer watched.
           c.blocks.erase(it);
-          c.queues.erase(std::remove_if(c.queues.begin(), c.queues.end(),
-                                        [&](const Queue& q) {
-                                          return q.create.complete_offset >= in[0] &&
-                                                 q.create.complete_offset - in[0] < bytes;
-                                        }),
-                         c.queues.end());
+          const auto removed = std::remove_if(c.queues.begin(), c.queues.end(), [&](const Queue& q) {
+            return q.create.complete_offset >= in[0] && q.create.complete_offset - in[0] < bytes;
+          });
+          if (removed != c.queues.end()) {
+            c.queues.erase(removed, c.queues.end());
+            changed_.notify_all();
+          }
         }
         // Given out again once the device has answered its release OK.
         RgfxBlockRelease release = {};
@@ -1388,7 +1391,10 @@ class Host {
           std::lock_guard<std::mutex> hold(lock_);
           auto it = std::find_if(c.queues.begin(), c.queues.end(),
                                  [&](const Queue& q) { return q.create.obj_id == open.obj_id; });
-          if (it != c.queues.end()) c.queues.erase(it);
+          if (it != c.queues.end()) {
+            c.queues.erase(it);
+            changed_.notify_all();
+          }
         }
         out[0] = status;
         if (flagged) out[1] = granted;
