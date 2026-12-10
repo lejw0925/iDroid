@@ -89,6 +89,7 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | Option | Effect |
 | --- | --- |
 | `--log trap,missing,load,vm,path,enter,caller,frames` | What to trace: every trap, unimplemented calls, loaded images, memory operations, path translation, trap entries, callers' stacks; `frames` logs once per second the display swaps shown and how long each waited |
+| `--log frame-stages` | Logs digitizer enqueue and each asynchronous framebuffer swap on the host's monotonic clock in milliseconds. A swap records guest enqueue, removal from the queue, return from GPU event waits, and return from the host present call. Use for brief captures to compare with Android input traces and SurfaceFlinger timestamps. |
 | `--only PROG,…` | Trace only the named programs |
 | `--guest-env K=V` | Add an environment variable to traced programs (`OS_ACTIVITY_DT_MODE=1` routes `os_log` to `stderr`) |
 | `--guest-env-all K=V` | Add an environment variable to every spawned or exec'd program, regardless of `--only`. A later assignment to the same variable takes effect in the programs it applies to. |

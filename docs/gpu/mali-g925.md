@@ -199,6 +199,20 @@ become ready after the preceding presentation, then 1.5–11.1 ms to display.
 The longer intervals after the swipes ended included the return to the Home
 Screen's idle update cadence.
 
+The `--log frame-stages` trace correlates digitizer enqueue and swap stages
+with Android input and SurfaceFlinger timestamps. In three initial captures,
+the first touch reached the guest queue 1–14 ms after dispatch. A slow early
+swap in each run followed a 34–54 ms gap between guest submissions and spent
+another 19–20 ms waiting on the GPU shared event. The host present call then
+returned within 1 ms in all three. The gap therefore spans both guest
+submission and render completion.
+
+In eight alternating captures, temporarily raising the CPU utilization floor
+for SpringBoard and backboardd to 640/1024 narrowed the first presentation
+time to 42.9–44.6 ms after touch dispatch. With the default floor it was
+23.3–58.0 ms. The largest presentation gaps in the first 150 ms still reached
+66.3 ms under both settings. The test restored the default scheduling settings.
+
 ## GPU host wakeups
 
 Client call counts wake the GPU host's waiters when the last call of a closing

@@ -985,7 +985,7 @@ struct Swap {
   uint32_t id = 0;
   uint32_t surface = 0;
   std::vector<SwapEvent> waits, signals;
-  uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
+  uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames or frame-stages)
   bool blank = false;      // no swap: the panel is turned off, and shows no surface
 };
 // How long a swap waits for its picture before it is shown as it is.
@@ -1063,8 +1063,14 @@ void* show_swaps(void*) {
       if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
         ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
              (unsigned long long)e.name, (unsigned long long)e.value);
+    const bool trace = log_on(Log::kFrameStages);
+    const uint64_t ready_ms = trace ? frames_now_ms() : 0;
     bool copied = false;
     if (swap.surface) present(swap.id, swap.surface, true, &copied);
+    if (trace)
+      logf("frame-stage: swap %u surface %u queued %llu taken %llu ready %llu returned %llu copied %d",
+           swap.id, swap.surface, (unsigned long long)swap.queued_ms, (unsigned long long)taken_ms,
+           (unsigned long long)ready_ms, (unsigned long long)frames_now_ms(), copied);
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
@@ -1370,6 +1376,8 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   q[0].h = head;
   q[0].e = hand;
   for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
+  ILOG(kFrameStages, "frame-stage: touch %u event %llu queued %llu", phase, (unsigned long long)(time_ns / 1000000),
+       (unsigned long long)frames_now_ms());
   hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
 }
 
