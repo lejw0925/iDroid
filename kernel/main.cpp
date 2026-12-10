@@ -38,6 +38,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
+          "[--guest-env KEY=VALUE | --guest-env-all KEY=VALUE]... "
           "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
           "[--scratch DIR] [--battery-socket PATH] "
           "/guest/program [args...]\n");
@@ -92,8 +93,11 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
     else if (!strcmp(argv[i], "--log") && i + 1 < argc) g_log_mask |= parse_log(argv[++i]);
     else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
-    else if (!strcmp(argv[i], "--guest-env") && i + 1 < argc && proc::g_nguest_env < 16)
-      proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
+    else if ((!strcmp(argv[i], "--guest-env") || !strcmp(argv[i], "--guest-env-all")) &&
+             i + 1 < argc && proc::g_nguest_env < proc::kMaxGuestEnv) {
+      const bool all_programs = !strcmp(argv[i], "--guest-env-all");
+      proc::g_guest_env[proc::g_nguest_env++] = {argv[++i], all_programs};
+    }
     else if (!strcmp(argv[i], "--probe-after") && i + 1 < argc) g_probe_after = static_cast<uint32_t>(atoi(argv[++i]));
     else if (!strcmp(argv[i], "--poke") && i + 1 < argc) {
       char* end;
