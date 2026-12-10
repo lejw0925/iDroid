@@ -105,3 +105,9 @@ the wait for Android to present it.
 In a warmer comparison, a 19 ms lookahead gave 97.8–98.9 FPS and a median
 buffer-ready-to-present interval of 8.0–11.0 ms. At 30 ms, it gave 110.7–113.2
 FPS and 12.3–15.5 ms. Both settings reached thermal throttling during the drags.
+
+The app built with the 30 ms window then presented 13,278 frames over 121.7 s
+of repeated Home Screen swipes at 109.1 FPS. The 95th-percentile interval was
+16.6 ms and the longest was 33.2 ms. The Android thermal HAL reported throttling
+throughout the run. The panel was still in the foreground at the end, with no
+entries during the run in Android's crash log.
