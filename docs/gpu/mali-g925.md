@@ -183,6 +183,13 @@ all three released successfully and reused the same region offset. The
 parallel triangle stress test also completed eight runs and closed all nine
 contexts, including the guest terminated in flight.
 
+With both the surface cleanup and the framebuffer-fetch change, 116.4 seconds
+of Home Screen swipes averaged 112.8 FPS. The 95th-percentile interval was
+16.6 ms. The longest interval was 107.8 ms at the start of the trace. Its
+buffer became ready 89.9 ms after the previous frame was presented and
+was displayed 18.0 ms later. The thermal HAL reported 49.6 °C at the start
+and 87.2 °C with throttling at the end. The crash log was empty.
+
 ## GPU host wakeups
 
 Client call counts wake the GPU host's waiters when the last call of a closing
