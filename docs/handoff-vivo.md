@@ -50,6 +50,8 @@ The real-device GPU tests covered triangle, compute, IOSurface readback, framebu
 
 Version 282 presented 115.6 FPS over 117.2 seconds of Home Screen swipes, with an 8.5 ms P95 and a 99.8 ms longest interval. The fresh 281 comparison presented 113.8 FPS over 117.4 seconds. Version 282 kept the same SpringBoard and GPU host PIDs, produced an empty Android crash log, and passed the on-device triangle, compute, IOSurface and framebuffer-fetch readbacks. See the [presentation comparison and regression checks](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
 
+Reversing the APK order gave 115.6 FPS on 282 and 113.4 FPS on 281. Intervals of at least 24 ms fell from 147 to 10. Both 282 desktop captures had their longest intervals at the start of the latency history. Settings on 282 ranged from 111.0 to 115.2 FPS across two runs.
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -98,7 +100,7 @@ The first translator integration failed the Vivo blur pipeline with `Internal(Ve
 
 ## Next experiments
 
-1. Repeat the sustained Home Screen comparison with the APK order reversed. Compare Settings and the first swipe after idle under the same conditions.
+1. Match the first long presentation interval after idle to guest, GPU, and Android events. The 282 long runs each had a roughly 100 ms gap at the start of the latency history.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

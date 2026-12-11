@@ -764,10 +764,15 @@ Vulkan display. With the usual 338 MHz GPU stack floor, both runs of
 | 282 | 20 | 21.4 s | 113.6 | 8.5 ms | 108.0 ms |
 | 281 | 110 | 117.4 s | 113.8 | 8.5 ms | 99.7 ms |
 | 282 | 110 | 117.2 s | 115.6 | 8.5 ms | 99.8 ms |
+| 282, reverse order | 110 | 117.4 s | 115.6 | 8.5 ms | 99.8 ms |
+| 281, reverse order | 110 | 117.2 s | 113.4 | 8.6 ms | 91.5 ms |
 
-In the sustained run, intervals of at least 24 ms fell from 122 of 13,352
-(0.91%) to 12 of 13,556 (0.09%). Each sustained run had two intervals of at
-least 50 ms. There was one measurement per APK and duration. The GPU sensor
+In the first sustained comparison, intervals of at least 24 ms fell from
+122 of 13,352 (0.91%) to 12 of 13,556 (0.09%). In reverse APK order, the
+counts were 147 of 13,289 (1.11%) on 281 and 10 of 13,572 (0.07%) on 282.
+In both 282 runs, every interval of at least 50 ms began in the first 0.10 s
+of the latency history. The longest interval after trimming the first and
+last seconds was 33.3 ms in both runs. The GPU sensor
 rose from 40.3 to 61.6 °C across the version 281 sustained run and from 47.8
 to 68.3 °C across the two version 282 Home Screen runs. Android reported
 thermal status 0 at each reading. Version 282 also presented 111.0 FPS over
@@ -775,6 +780,12 @@ thermal status 0 at each reading. Version 282 also presented 111.0 FPS over
 longest interval of 133.1 ms. The Android crash buffer was empty during the
 version 282 boot and all three swipe runs. SpringBoard and the GPU host kept
 their PIDs.
+
+In the reverse-order cycle, Settings presented 115.2 FPS on 282 and 112.9
+FPS on 281. Version 282 began that Settings run at 68.5 °C and version 281 at
+73.1 °C. Android reported thermal status 0 in both cases. The earlier 111.0
+FPS result on 282 and the temperature difference leave the Settings effect
+uncertain.
 
 The candidate Android GPU binaries also passed the isolated `metaltri`,
 `metalsurf`, and `metalfetch 1170 2532 80 8 3 0 1 1` checks on this phone
