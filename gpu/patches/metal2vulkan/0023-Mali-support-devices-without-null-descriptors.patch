@@ -1544,7 +1544,7 @@ index 0000000000000000000000000000000000000000..b8cb81dd511a223d3d819fe3f4285bef
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82f7f4d97d 100644
+index 07c04c5b7f4ff35115146cf667d2578f5cbe509e..ae9318f9e8e83500f72c61da3aef68cc252fc3a3 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -24,13 +24,9 @@ pub const INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::surface::NAME];
@@ -1577,7 +1577,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
  /// No Metal counterpart: the time domains the floor requires the device to calibrate together: its
  /// own clock, and the host clock of [`host_time`](crate::host_time)
  /// ([`HOST_DOMAIN`](crate::HOST_DOMAIN)).
-@@ -631,10 +635,8 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -633,10 +637,8 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // A gather at an offset the shader computes, as Metal's `gather` takes one. Vulkan 1.4
      // requires it of every device.
      feature!(core.shader_image_gather_extended => ShaderImageGatherExtended),
@@ -1590,7 +1590,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      // The translator's shaders: 8-, 16- and 64-bit integers, 8- and 16-bit values in buffers,
      // scalar and std430 layout of buffer, uniform and push-constant blocks, and the Vulkan memory
      // model with device scope for atomics and barriers. Threadgroup memory is implicitly laid
-@@ -697,7 +699,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -699,7 +701,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
      feature!(vulkan12.shader_output_layer => ShaderOutputLayer),
      // A vertex function's `[[viewport_array_index]]`: one form, its `ViewportIndex` output
      // (written 0 for an index at or past the encoder's viewport count). Every venue's driver
@@ -1599,7 +1599,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex),
      // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
      // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
-@@ -792,10 +794,6 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+@@ -794,10 +796,6 @@ pub(crate) const OPTIONAL: &[Feature] = &[
      // the device offers it, else a branch over the offset's values, each with its value as
      // `ConstOffset` (Vulkan 1.0's).
      feature!(maintenance8.maintenance8 => Maintenance8),
@@ -1610,7 +1610,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
  ];
  
  /// The feature of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): enabled where the
-@@ -829,55 +827,49 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
+@@ -831,55 +829,49 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
  /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
  pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
  
@@ -1701,7 +1701,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
  
  /// The feature of `VK_KHR_shader_quad_control` (one of [`OPTIONAL_EXTENSIONS`]), which device
  /// creation enables where the device lists the extension and reports it: a fragment function whose
-@@ -1001,10 +993,12 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+@@ -1004,10 +996,12 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
      MIN_LOD_CLAMPS,
      FILL_MODES,
      ALPHA_TO_ONE,
@@ -1717,15 +1717,15 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      QUAD_CONTROL,
      PIXEL_INTERLOCK,
      BARYCENTRICS,
-@@ -1027,6 +1021,7 @@ fn named_features() -> impl Iterator<Item = (&'static Feature, VkFeature)> {
+@@ -1030,6 +1024,7 @@ fn named_features() -> impl Iterator<Item = (&'static Feature, VkFeature)> {
  /// Every extension device creation may enable, each where its own rule says.
  pub(crate) fn creation_extensions() -> impl Iterator<Item = &'static CStr> {
      (DEVICE_EXTENSIONS.iter())
 +        .chain([&ROBUSTNESS2])
          .chain(OPTIONAL_EXTENSIONS)
          .chain(ATTACHMENT_READ_EXTENSIONS)
-         .chain(BORDER_SWIZZLE_EXTENSIONS)
-@@ -1264,14 +1259,25 @@ pub struct Capabilities {
+         .chain(RASTER_ORDER_EXTENSIONS)
+@@ -1268,14 +1263,25 @@ pub struct Capabilities {
      /// its own draw that covers its pixel, as Metal's does. Read only where
      /// [`feedback_loop`](Self::feedback_loop) does not hold, whose feedback layout orders the same.
      pub raster_order: bool,
@@ -1754,7 +1754,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      /// [`OPTIONAL_EXTENSIONS`] the device lists, then [`ATTACHMENT_READ_EXTENSIONS`] where
      /// [`feedback_loop`](Self::feedback_loop) holds, then [`BORDER_SWIZZLE_EXTENSIONS`] where the
      /// device lists them and reports both the border swizzle's features, then
-@@ -1310,6 +1316,9 @@ impl std::fmt::Debug for Capabilities {
+@@ -1314,6 +1320,9 @@ impl std::fmt::Debug for Capabilities {
              .field("robust_image_access2", &self.robust_image_access2)
              .field("attachment_reads", &self.attachment_reads)
              .field("feedback_loop", &self.feedback_loop)
@@ -1764,7 +1764,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
              .field("extensions", &self.extensions)
              .field("queue_family", &self.queue_family)
              .field("indirect_commands", &self.indirect_commands)
-@@ -1563,11 +1572,6 @@ unsafe fn query(
+@@ -1567,11 +1576,6 @@ unsafe fn query(
  
  /// Decides from what [`query`] read.
  pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
@@ -1776,7 +1776,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      if device.version < VERSION {
          return Err(BelowFloor {
              missing: vec![Missing::Version(device.version)],
-@@ -1593,7 +1597,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -1597,7 +1601,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
      for feature in REQUIRED.iter().chain(portability) {
          if *(feature.field)(&mut reported) == vk::TRUE {
              *(feature.field)(&mut features) = vk::TRUE;
@@ -1785,7 +1785,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
              missing.push(Missing::Feature {
                  structure: feature.structure,
                  member: vulkan_name(feature.member),
-@@ -1601,11 +1605,6 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -1605,11 +1609,6 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
          }
      }
      for (name, value, needed) in limits(device) {
@@ -1797,7 +1797,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
          if value < needed {
              missing.push(Missing::Limit {
                  name,
-@@ -1649,10 +1648,10 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -1653,10 +1652,10 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
          .chain(MIN_LOD_CLAMPS)
          .chain(FILL_MODES)
          .chain(ALPHA_TO_ONE)
@@ -1811,7 +1811,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
          .chain(QUAD_CONTROL)
          .chain(PIXEL_INTERLOCK)
      {
-@@ -1660,6 +1659,14 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -1664,6 +1663,14 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
      }
      let listed =
          |extension: &CStr| (device.extensions.iter()).any(|name| name.as_c_str() == extension);
@@ -1826,7 +1826,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      // The floor's limits hold the sampled-texture array's second elements
      // (`arrays::SAMPLED_ELEMENTS`): every device that meets it reads attachments.
      let attachment_reads = true;
-@@ -1719,6 +1726,9 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -1723,6 +1730,9 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
              *(feature.field)(&mut features) = vk::TRUE;
          }
      }
@@ -1836,7 +1836,7 @@ index d2120f45a091e8ac35405b3f4033111f659628d1..e055317ce41c7a28b8eca5ba49f84c82
      Ok(Capabilities {
          float16: features.vulkan12.shader_float16 == vk::TRUE,
          storage_read_without_format: features.core.shader_storage_image_read_without_format
-@@ -1733,14 +1743,17 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+@@ -1737,14 +1747,17 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
              .shader_subgroup_uniform_control_flow
              == vk::TRUE,
          texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
