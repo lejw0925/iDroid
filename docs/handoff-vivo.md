@@ -91,6 +91,8 @@ Removing two duplicate barriers from the Vulkan translation of the 19×28 dispat
 
 The 19×28 replay measured 5.20 ms per dispatch with the driver-provided workgroup initializer and 0.50 ms after removing it. A cooperative clear of the full array followed by a barrier preserved all eight mips and measured 0.64 ms. Two follow-up runs requesting unrolling measured 0.34 ms. These were isolated shader replacements using the installed Metal bundle and prepared firmware. See the [workgroup initialization measurements](gpu/mali-g925.md#threadgroup-memory-initialization-in-the-1928-dispatch).
 
+The first translator integration passed its targeted host tests. The actual Vivo blur pipeline failed with `Internal(Verify)`, so `e4b4531` reverted it on `main`. Version 281 stayed installed and presented 113.4 FPS during 21.4 seconds of Home Screen swipes, with an 8.8 ms P95, a 91.5 ms longest interval, and an empty Android crash log. Keep the push-field loads in the function entry block when adding the clear loop, so later instructions hoisted to that block can use those values. Verify the generated pipeline in the isolated Vivo replay before packaging it.
+
 ## Next experiments
 
 1. Emit cooperative initialization for the imageblock arena in the translator. Test unwritten cells and partial workgroups, compare all eight mips with the stock shader, then measure presented FPS and frame intervals on the full compositor.
