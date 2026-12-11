@@ -242,6 +242,14 @@ miss an earlier slot when its desired time is later. The trace alone does
 not establish that changing this time would have let SurfaceFlinger latch
 the buffer at that slot. [Android NDK SurfaceControl reference](https://developer.android.com/ndk/reference/group/native-activity)
 
+Of the 201 intervals that skipped one refresh slot, the next buffer was ready
+at least 2 ms before the missed slot in 166 cases. Of the 43 intervals that
+skipped two or more slots, the next buffer became ready after the first missed
+slot in 40 cases. All 244 matched a presented FrameTimeline row within 0.25 ms.
+There was no dropped layer frame associated with a display endpoint within
+1 ms of the first missed slot. That check uses the display endpoint, which
+can be later than the time at which a layer frame was dropped.
+
 ### Frame timeline window and latch margin
 
 An instrumented APK replaced only `libidroidpanel.so` from the `665ed37`
@@ -268,6 +276,12 @@ in both runs. The shorter latch margin increased the P95 presentation interval
 in both runs. Android's crash buffer was empty for all ten runs and the GPU
 thermal status sampled before and after each run was 0. The production APK
 keeps the 30 ms window and 1.8 ms margin.
+
+After reinstalling the bitmap APK and verifying its installed SHA-256, a
+`gpu/perf/drag.sh home 110` run measured 113.1 FPS over 117.4 seconds. The P95
+presentation interval was 11.1 ms and the longest was 91.5 ms. The Android
+crash buffer was empty and the before and after thermal samples reported
+status 0.
 
 ## Display layer updates
 
