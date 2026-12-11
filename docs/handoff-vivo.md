@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-11. The Vivo reconnected and successfully booted the upstream merge build with the existing iOS volume and the device's Vulkan driver.
+Updated 2026-12-12. The Vivo reconnected and successfully booted the upstream merge build with the existing iOS volume and the device's Vulkan driver.
 
 ## Objective
 
@@ -45,9 +45,11 @@ The GPU sync counters now distinguish commit-side copy-in from completion-side w
 
 Synchronizing the bound buffer's span within a shared slab reduced the volume of GPU-to-CPU comparisons by 76% in a four-run Vivo comparison. CPU-to-GPU scanning remains the larger workload. See the [buffer span measurements](gpu/mali-g925.md#synchronizing-buffer-spans-in-shared-slabs).
 
+Texture use triggered about 98% of the measured CPU-to-GPU comparisons in two Vivo runs. The counts attributed no whole-copy scans to heap use, escaped addresses, or the range limit. See the [texture scan measurements](gpu/mali-g925.md#whole-copy-scans-triggered-by-textures).
+
 ## Next experiments
 
-1. Attribute CPU copy-in scans to bound buffers, textures, and escaped copies. Use those counts to target a change that preserves CPU writes and GPU readback, then compare the same-device byte counts, frame percentiles, and thermal readings.
+1. Limit texture synchronization to the byte ranges reached through each texture. Check CPU writes and GPU readback for buffer-backed textures, then compare scan volume, frame percentiles, and temperatures on the Vivo.
 2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

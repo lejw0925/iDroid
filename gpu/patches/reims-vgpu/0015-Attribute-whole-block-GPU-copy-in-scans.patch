@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:23:31 +0800
+Subject: [PATCH] Attribute whole-block GPU copy-in scans
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ .../reims-vgpu-vulkan/src/rt_platform/blit.rs |  4 +-
+ .../src/rt_platform/command.rs                |  3 +-
+ .../src/rt_platform/copied.rs                 | 72 +++++++++++++------
+ .../src/rt_platform/descriptor.rs             |  2 +-
+ 4 files changed, 57 insertions(+), 24 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+index 0e7a426fd05adc78ae86bead8e5919ae630fda83..1e19def7def62965095b7e53acd23daa8a785fea 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+@@ -145,7 +145,9 @@ impl RtBlitEncoder {
+             }
+             | BlitCmd::SynchronizeTexture { texture, .. } => {
+                 self.kept.takes().used(texture);
+-                self.kept.copies().add(texture.copied(), true);
++                self.kept
++                    .copies()
++                    .add(texture.copied(), true, super::copied::WholeUse::Texture);
+                 (None, None)
+             }
+             BlitCmd::SynchronizeResource {
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+index 33a13c76e609e8b00622a204a2193d41c695bb74..f17d27fce72763b25d884d95764f08099d4bb131 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+@@ -1039,7 +1039,8 @@ impl Kept {
+             Use::Blitted => false,
+             Use::Rendered | Use::BlittedInto => true,
+         };
+-        self.4.add(texture.copied(), writes);
++        self.4
++            .add(texture.copied(), writes, super::copied::WholeUse::Texture);
+     }
+ 
+     /// Fails the command buffer with `Internal` (1), unless it was failed already: a dispatch of
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index 3be9681fbeca15da73963cc2cc894fe1dbef9db8..5368a05e25923b871db94aa2bf90e691347688e8 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -194,6 +194,22 @@ const SYNC_NS_BY_DIRECTION: [&str; 2] = [
+     "rt-copied-writable-back-sync-ns",
+ ];
+ 
++/// Why a copy's whole backing block was compared at a commit.
++#[derive(Clone, Copy)]
++pub(super) enum WholeUse {
++    RangeLimit,
++    Texture,
++    Heap,
++    Escaped,
++}
++
++const WHOLE_COMPARE_CODES: [&str; 4] = [
++    "rt-copied-in-range-limit-bytes",
++    "rt-copied-in-texture-block-bytes",
++    "rt-copied-in-heap-block-bytes",
++    "rt-copied-in-escaped-block-bytes",
++];
++
+ /// The code whose count is the copies whose GPU writes a completion did not write back into their
+ /// pages, its command buffer made before a reset of the device that came before it ([`merging`];
+ /// the module's docs, "Not after a reset").
+@@ -401,6 +417,8 @@ struct Tally {
+     /// The copies of read-only pages synced, by the guest's why: whether one was, and the bytes
+     /// the syncs went through.
+     whys: [(bool, u64); WHYS],
++    /// Writable bytes compared over a whole block, by the reason it was needed.
++    whole: [u64; WHOLE_COMPARE_CODES.len()],
+ }
+ 
+ impl Tally {
+@@ -467,7 +485,8 @@ impl Tally {
+             .flat_map(|(why, &(_, bytes))| {
+                 [(WHY_COMMITS_CODES[why], 1), (WHY_BYTES_CODES[why], bytes)]
+             });
+-        crate::answer::count_kinds_by(amounts.into_iter().chain(kinds).chain(whys));
++        let whole = WHOLE_COMPARE_CODES.into_iter().zip(self.whole);
++        crate::answer::count_kinds_by(amounts.into_iter().chain(kinds).chain(whys).chain(whole));
+     }
+ }
+ 
+@@ -594,6 +613,8 @@ pub(super) struct CopyUse {
+     reads: Ranges,
+     /// The ranges its uses can write, or the entire copy where the range is not known.
+     writes: Ranges,
++    /// Highest-priority explicit use that requires the whole block.
++    whole: Option<WholeUse>,
+ }
+ 
+ /// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
+@@ -682,11 +703,16 @@ pub struct Used(Arc<Mutex<Vec<CopyUse>>>);
+ impl Used {
+     /// The command buffer uses `copied`, where it is a copy (an object over none holds `None`), in
+     /// a use that can write it where `writes`.
+-    pub(super) fn add(&self, copied: Option<&Arc<Copied>>, writes: bool) {
++    pub(super) fn add(&self, copied: Option<&Arc<Copied>>, writes: bool, whole: WholeUse) {
+         let Some(copied) = copied else {
+             return;
+         };
+         self.note(copied, |u| {
++            if u.whole
++                .is_none_or(|used| (whole as usize) > (used as usize))
++            {
++                u.whole = Some(whole);
++            }
+             u.reads = Ranges::All;
+             if writes {
+                 u.writes = Ranges::All;
+@@ -705,6 +731,7 @@ impl Used {
+                     copied: Arc::clone(copied),
+                     reads: Ranges::EMPTY,
+                     writes: Ranges::EMPTY,
++                    whole: None,
+                 };
+                 note(&mut use_);
+                 if !use_.reads.is_empty() || !use_.writes.is_empty() {
+@@ -788,7 +815,7 @@ impl Used {
+     /// The command buffer uses `heap`, whose resources its work can write: its copy, where it lies
+     /// over one.
+     pub(super) fn heap(&self, heap: &RtHeap) {
+-        self.add(heap.copied(), true);
++        self.add(heap.copied(), true, WholeUse::Heap);
+     }
+ 
+     /// The command buffer declares `resource` for `usage` (`useResource:usage:`): its copy, where
+@@ -798,7 +825,9 @@ impl Used {
+         let reads_alone = usage != 0 && usage & !(USAGE_READ | USAGE_SAMPLE) == 0;
+         match resource {
+             ResourceRef::Buffer(buffer) => self.buffer_span(buffer, !reads_alone),
+-            ResourceRef::Texture(texture) => self.add(texture.copied(), !reads_alone),
++            ResourceRef::Texture(texture) => {
++                self.add(texture.copied(), !reads_alone, WholeUse::Texture);
++            }
+             ResourceRef::Icb(_) => {}
+         }
+     }
+@@ -813,7 +842,7 @@ impl Used {
+         let mut escaped = Vec::new();
+         for copy in escapes.copies() {
+             if let Ok(copied) = copy.downcast::<Copied>() {
+-                self.add(Some(&copied), true);
++                self.add(Some(&copied), true, WholeUse::Escaped);
+                 escaped.push(copied);
+             }
+         }
+@@ -913,11 +942,12 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
+         // A write needs the pre-submit CPU bytes in the base too. Otherwise merge_back
+         // would see those bytes as CPU writes made during the submission.
+         let chunks = u.reads.chunks(&u.writes, u.copied.len);
+-        tally.note(
+-            &u.copied,
+-            u.copied.copy_in_use(chunks, !u.writes.is_empty()),
+-            (&clock, at),
+-        );
++        let bytes = u.copied.copy_in_use(chunks, !u.writes.is_empty());
++        tally.note(&u.copied, bytes, (&clock, at));
++        if u.copied.kind == Kind::Merges && (u.reads == Ranges::All || u.writes == Ranges::All) {
++            let cause = u.whole.unwrap_or(WholeUse::RangeLimit);
++            tally.whole[cause as usize] += bytes.1;
++        }
+     }
+     tally.count(SyncPhase::Commit, &clock, began);
+ }
+@@ -1412,7 +1442,7 @@ mod tests {
+         let used = Used::default();
+         for shader_writes in [false, true] {
+             used.add_ranges(&copied, true, 0, std::iter::once(5..8));
+-            used.add(Some(&copied), shader_writes);
++            used.add(Some(&copied), shader_writes, WholeUse::Texture);
+             let uses = used.take();
+             assert_eq!(uses.len(), 1);
+             assert_eq!(uses[0].reads, Ranges::All);
+@@ -1584,7 +1614,7 @@ mod tests {
+         // SAFETY: the pages outlive the copy.
+         let copied = Arc::new(unsafe { copy_of(home, CHUNK, Kind::Merges) }.ok_or("copy")?);
+         let used = Used::default();
+-        used.add(Some(&copied), true);
++        used.add(Some(&copied), true, WholeUse::Texture);
+         let uses = used.take();
+         copy_in(&uses);
+         // SAFETY: inside the copy.
+@@ -1631,7 +1661,7 @@ mod tests {
+             home.as_ptr().add(32).write_bytes(0x22, 2);
+         }
+         let used = Used::default();
+-        used.add(Some(&copied), true);
++        used.add(Some(&copied), true, WholeUse::Texture);
+         let uses = used.take();
+         assert!(!writes(&uses), "nothing for its completion to sync");
+         merge_back(&uses, false);
+@@ -1699,11 +1729,11 @@ mod tests {
+         else {
+             unreachable!("three copies");
+         };
+-        used.add(Some(read), false);
+-        used.add(Some(dropped), false);
+-        used.add(Some(written), false);
+-        used.add(Some(written), true);
+-        used.add(None, true);
++        used.add(Some(read), false, WholeUse::Texture);
++        used.add(Some(dropped), false, WholeUse::Texture);
++        used.add(Some(written), false, WholeUse::Texture);
++        used.add(Some(written), true, WholeUse::Texture);
++        used.add(None, true, WholeUse::Texture);
+         let copies = used.take();
+         let uses: Vec<bool> = copies.iter().map(|u| !u.writes.is_empty()).collect();
+         assert_eq!(uses, [false, false, true], "each copy once");
+@@ -1809,7 +1839,7 @@ mod tests {
+             copied.copy.as_ptr().add(CHUNK + 16).write_bytes(0x44, 8);
+         }
+         let read = Used::default();
+-        read.add(Some(&copied), false);
++        read.add(Some(&copied), false, WholeUse::Texture);
+         let reads = read.take();
+         copy_in(&reads);
+         assert_eq!(
+@@ -1827,7 +1857,7 @@ mod tests {
+         );
+ 
+         let written = Used::default();
+-        written.add(Some(&copied), true);
++        written.add(Some(&copied), true, WholeUse::Texture);
+         merge_back(&written.take(), false);
+         let mut cpu = vec![0x11; len];
+         cpu[5..8].fill(0x22);
+@@ -1900,7 +1930,7 @@ mod tests {
+         // A command buffer that can write it, committed: whole at its commit and at each read
+         // while it is in flight.
+         let used = Used::default();
+-        used.add(Some(&copied), true);
++        used.add(Some(&copied), true, WholeUse::Texture);
+         let uses = used.take();
+         let in_flight = InFlightDrops::new(&uses);
+         assert_eq!(copied.writers_in_flight.load(Ordering::Acquire), 1);
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+index 0f92fda5a33c801faf7d563863bb2de4a76e3006..cbcf7972578dd00914b77bfe2b75e63e4a18511c 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+@@ -573,7 +573,7 @@ impl PassFields {
+         let attachments = (pass.colors.iter()).chain([&pass.depth, &pass.stencil]);
+         for a in attachments {
+             for texture in [&a.texture, &a.resolve_texture].into_iter().flatten() {
+-                used.add(texture.copied(), true);
++                used.add(texture.copied(), true, super::copied::WholeUse::Texture);
+             }
+         }
+         if let Some(buffer) = &pass.visibility_result_buffer {

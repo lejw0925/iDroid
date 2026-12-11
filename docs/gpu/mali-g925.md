@@ -462,6 +462,31 @@ over 117.3 seconds at 112.8 FPS. P95 was 16.5 ms and the longest interval
 was 99.8 ms. The Android crash log stayed empty. The GPU temperature went
 from 54.7 °C to 75.6 °C at the end, with thermal status 0 at both readings.
 
+### Whole-copy scans triggered by textures
+
+The CPU-to-GPU counters now attribute whole-copy comparisons to texture and
+heap uses, escaped addresses, or the range-count limit. One cause is counted
+per copy and submission. Escaped addresses take precedence over heap uses,
+then texture uses, then the range limit.
+
+Two runs with the counters were bracketed by two baseline runs of
+`gpu/perf/drag.sh home 16` on the Vivo V2419A. The signing certificate and
+the other 35 APK entries matched the installed version 252 buffer-span build.
+
+| Run | CPU copy-in compared | Texture whole-copy comparisons | Presented FPS | P95 interval |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline 1 | 27.37 GB | — | 112.4 | 16.5 ms |
+| Counters 1 | 28.14 GB | 27.52 GB | 111.2 | 16.5 ms |
+| Counters 2 | 29.21 GB | 28.62 GB | 113.4 | 8.5 ms |
+| Baseline 2 | 28.16 GB | — | 112.1 | 16.6 ms |
+
+Texture use required a whole-copy compare for 97.8–98.0% of scanned bytes.
+The heap, escape, and range-limit counters had zero deltas in both instrumented
+runs. All four Android crash logs were empty. The 14 copied-memory unit tests
+passed on Linux. The counters build is local at
+`work/vivo/copied-causes/candidate.apk`, SHA-256
+`9d54bd4149e99d3cc7c2919f53ee9c9c01ec4a13be949a890d53015012133204`.
+
 ## Importing GPU buffer memory on Android
 
 On the Vivo V2419A with its Android 15 Mali r49p1 driver, Vulkan offers no
