@@ -687,6 +687,15 @@ run.
 The two variants had overlapping GPU times. Barrier removal stayed in the
 isolated diagnostic host.
 
+A second four-run comparison per variant kept all six barriers and requested
+`Unroll` on both cooperative slice-write loops. The Vulkan 1.3 validator
+accepted the module, and the eight output mips again matched pixel for pixel.
+The median GPU time per dispatch after the first two batches was 5.211 ms
+with driver-default loop control and 5.214 ms with the unroll hint. The
+individual run medians overlapped at 5.144–5.299 ms and 5.183–5.302 ms,
+respectively. A driver may ignore this hint, so the run measures the effect
+of requesting unrolling on this device.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
