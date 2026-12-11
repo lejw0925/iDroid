@@ -205,6 +205,43 @@ of repeated Home Screen swipes at 109.1 FPS. The 95th-percentile interval was
 throughout the run. The panel was still in the foreground at the end, with no
 entries during the run in Android's crash log.
 
+### Missed presentation slots during sustained swipes
+
+Three `gpu/perf/drag.sh home 16` runs on the Vivo V2419A used the bitmap build
+from `665ed37`, `--log frames,frame-stages`, and Perfetto's
+`android.surfaceflinger.frametimeline` data source. SurfaceFlinger latency
+history supplied the desired, actual, and ready times. Perfetto's clock
+snapshot aligned display frame tokens with the monotonic latency timestamps.
+The counts below trim the first and last second of each presentation trace.
+A missed slot is an interval of at least two 120 Hz refresh periods when
+rounded to the nearest period.
+
+| Run | Guest swaps | Panel transactions in Perfetto | Frames presented | Intervals with a missed slot | Next buffer ready ≥2 ms early and desired time after the missed slot |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,779 | 1,761 | 1,712 | 87 | 65 |
+| 2 | 1,791 | 1,765 | 1,724 | 75 | 49 |
+| 3 | 1,800 | 1,772 | 1,710 | 82 | 53 |
+
+In 167 of 244 such intervals, the next displayed buffer was ready at least
+2 ms before the first missed slot, and its desired time was later than that
+slot. Another 16 buffers were ready less than 2 ms before the slot, and 61
+became ready after it. The host present call took at most 2 ms at the 95th
+percentile in each trace. Several of the longest 25–33 ms intervals still
+coincided with the next buffer becoming ready after the first missed slot.
+
+FrameTimeline marked 60, 59, and 78 panel transactions as dropped in the
+three trimmed windows. Display-frame endpoints matched 5,096 of 5,143 compared
+latency timestamps within 0.25 ms. The trace processor reported 117–147 dropped
+records with negative timestamps per trace. The missed-slot counts come from
+the independent SurfaceFlinger latency history. Android crash logs were empty
+and measured GPU thermal status was 0 throughout.
+
+Android reports a desired presentation time as the earliest presentation time
+for the transaction and waits for its acquire fence. A ready buffer can still
+miss an earlier slot when its desired time is later. The trace alone does
+not establish that changing this time would have let SurfaceFlinger latch
+the buffer at that slot. [Android NDK SurfaceControl reference](https://developer.android.com/ndk/reference/group/native-activity)
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
