@@ -537,6 +537,26 @@ version 281 APK, a 42.7-second Home Screen run presented 113.2 FPS. P95 was
 8.8 ms, the longest interval was 124.8 ms and the Android crash buffer was
 empty.
 
+The existing `metalblur` guest benchmark then ran the base-mip copy in
+an isolated GPU host on the restored build. It used two 580×870 RGBA16Float
+textures and default uniforms. Each row below is the median of the last
+14 of 28 dispatches, with one zero timestamp pair omitted in the first
+16×16 run. The workloads ran in the order shown, at the regular GPU floor.
+
+| Metal workgroup size | Median GPU time |
+| --- | ---: |
+| 32×32 | 12.7 ms |
+| 16×16 | 9.2 ms |
+| 8×8 | 5.85 ms |
+| 16×16 | 3.9 ms |
+| 32×32 | 12.7 ms |
+
+The benchmark varies the imageblock dimensions together with the workgroup.
+The compositor uses different input and output formats and mip levels.
+This timing test completed without comparing pixels. The separate
+`metaltri` regression reported zero incorrect pixels or compute output
+words on the restored build.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

@@ -74,6 +74,8 @@ The next traces linked 5,308 display-event waits to Vulkan command completions, 
 
 Per-pass timing associated every wait of at least 12 ms with its Vulkan producer in three more captures. On the first Home Screen run, the 19×28 blur copy took a median 11.91 ms in long waits. On the second run, 11 of the 18 long waits spent more time before the first GPU timestamp than executing the producer. A temporary 650 MHz GPU stack floor reduced the measured copy outliers. Presented FPS overlapped, and the regular 338 MHz floor was restored. See the [per-pass and frequency measurements](gpu/mali-g925.md#vulkan-pass-timings-during-blur).
 
+On the restored APK, the existing `metalblur` timing test measured a 12.7 ms median for 32×32 workgroups in both runs, and 9.2 ms and 3.9 ms for 16×16. These runs used same-format textures and did not validate the pixels. The separate triangle and compute readback test passed. See the [workgroup measurements](gpu/mali-g925.md#vulkan-pass-timings-during-blur).
+
 ## Next experiments
 
 1. Reproduce the blur input copy with an original Metal test using the measured working sizes and texture formats. Check whether its shader can change workgroup dimensions without observing its partition. Compare copy variants at the regular GPU floor and verify the pixels at the edges and at each mip level.
