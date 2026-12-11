@@ -37,11 +37,11 @@ The updated Vivo test package, version 252 from `a89c125`, presented Home Screen
 
 Three idle-start captures showed that the first slow frame included a 34–54 ms gap between guest submissions and a further 19–20 ms GPU shared-event wait. The host present call returned within 1 ms. Eight temporary CPU utilization-floor comparisons did not remove the early 66 ms presentation gaps. The scheduling experiment restored the default settings after every run.
 
-The new build also recorded a 74.9 ms presentation interval during the first swipe after idle, with a 71 ms gap between guest swap submissions. The host present call took 1 ms. Capture the guest compositor's work between submissions to determine what it was waiting on.
+The new build also recorded a 74.9 ms presentation interval during the first swipe after idle, with a 71 ms gap between guest swap submissions. In a follow-up scheduling capture, SpringBoard's main thread ran for 46.8 ms of a 51 ms submission gap. Simpleperf samples in three further long intervals frequently included SpringBoardHome. See the [scheduler findings](gpu/mali-g925.md#springboard-scheduling-during-the-first-swipe).
 
 ## Next experiments
 
-1. Pair the existing `--log frame-stages` trace with guest `backboardd` scheduling and CPU activity during the first swipe. Correlate Android input arrival, the guest's swap submissions, and SurfaceFlinger presentation on the host monotonic clock.
+1. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable. Use the guest kernel and GPU host timings to find changes that can be made in iDroid.
 2. After isolating a reproducible cause, trial one code change. Repeat the same-device A/B test at both cool and throttled temperatures. Check pixels, release fences, surface reuse, crash logs, and frame percentiles.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

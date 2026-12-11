@@ -86,6 +86,26 @@ after idle, so they include part of the idle interval. These observations put
 the next measurement before the guest submits the swap. The panel was then
 restarted with only its normal frame log.
 
+### SpringBoard scheduling during the first swipe
+
+Five runs on version 252 used two 500 ms Home Screen swipes after 12 seconds
+of idle. An isolated kernel trace buffer recorded scheduling events against
+`CLOCK_MONOTONIC`, the same clock used by the guest swap log. It retained all
+recorded events in each capture. The longest presentation gap in the first
+swipe, excluding intervals that began before the touch, was 58.3 ms. In the
+corresponding 51 ms between guest submissions, SpringBoard's main thread ran
+for 46.8 ms, spent 2.4 ms runnable off CPU, and slept for 1.8 ms. The next
+swap spent 1 ms in the queue, 9 ms waiting for GPU events, and 1 ms in the
+host present call.
+
+Six more runs added 997 Hz Simpleperf sampling of SpringBoard. Three reproduced
+submission gaps of 33, 41, and 33 ms. Their main thread CPU times were 22.1,
+22.5, and 21.4 ms, with 0.5–1.2 ms runnable off CPU. Locally resolved stack
+images included SpringBoardHome in 48 of 65 main thread samples over those
+three gaps. The sampling identifies Home Screen work in the critical interval.
+The stripped firmware symbols leave the exact expensive call unresolved.
+The app was restarted with its original logging settings after capture.
+
 ## GPU tests on the device
 
 The guest's triangle readback and compute checks passed, as did the IOSurface
