@@ -591,6 +591,18 @@ The pixel test uses a deterministic input and a reference on the same
 driver. It can check changes to Vulkan translation at fixed Metal dispatch
 dimensions.
 
+Append `BATCHES DISPATCHES` to time repeated dispatches through the same
+pixel test. The test alternates reference and candidate command buffers,
+reports GPU milliseconds per dispatch in each batch, and compares the same
+eight mips at the end. For the 19×28 replay, use the uniform words from the
+matching dispatch in your trace.
+
+```sh
+BUNDLE=keep IDROID_TARGET=app scripts/test-gpu.sh /usr/local/bin/metalblurcheck \
+  572 862 580 870 8 20 32 "$word0" "$word1" "$word2" "$word3" \
+  "$word4" "$word5" "$word6" "$word7" 3 24
+```
+
 The same test also reproduced the Home Screen's 19×28 dispatch with a
 572×862 input, a 580×870 output and eight uniform words from a local
 capture of that dispatch. Two 20×20 dispatches matched every pixel of all

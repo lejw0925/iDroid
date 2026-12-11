@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { BaseTile = 32, BaseGroup = 20, UniformWords = 8 };
+enum { BaseTile = 32, BaseGroup = 20, UniformWords = 8, MaxBatches = 24, MaxDispatches = 24 };
 
 static uint32_t number(const char* arg) {
   char* end;
@@ -52,9 +52,18 @@ static BOOL complete(id<MTLCommandBuffer> buffer) {
 
 int main(int argc, char** argv) {
   @autoreleasepool {
-    if (argc != 8 + UniformWords) {
-      fprintf(stderr, "usage: metalblurcheck IN_W IN_H OUT_W OUT_H MIPS GROUP BLOCK WORD0 .. WORD7\n");
+    if (argc != 8 + UniformWords && argc != 10 + UniformWords) {
+      fprintf(stderr, "usage: metalblurcheck IN_W IN_H OUT_W OUT_H MIPS GROUP BLOCK WORD0 .. WORD7 [BATCHES DISPATCHES]\n");
       return 2;
+    }
+    NSUInteger batches = 1, dispatches = 1;
+    if (argc == 10 + UniformWords) {
+      batches = number(argv[8 + UniformWords]);
+      dispatches = number(argv[9 + UniformWords]);
+      if (!batches || batches > MaxBatches || !dispatches || dispatches > MaxDispatches) {
+        fprintf(stderr, "metalblurcheck: invalid batch or dispatch count (each must be 1..24)\n");
+        return 2;
+      }
     }
     NSUInteger in_width = number(argv[1]), in_height = number(argv[2]);
     NSUInteger out_width = number(argv[3]), out_height = number(argv[4]);
@@ -144,21 +153,30 @@ int main(int argc, char** argv) {
 
     MTLSize groups = MTLSizeMake((out_width + BaseTile - 1) / BaseTile,
                                 (out_height + BaseTile - 1) / BaseTile, 1);
-    for (NSUInteger test = 0; test < 2; ++test) {
+    for (NSUInteger batch = 0; batch < 2 * batches; ++batch) {
+      NSUInteger test = batch % 2;
       const NSUInteger side = test ? group : BaseGroup, tile = test ? block : BaseTile;
       id<MTLCommandBuffer> dispatch = [queue commandBuffer];
-      id<MTLComputeCommandEncoder> compute = [dispatch computeCommandEncoder];
-      [compute setComputePipelineState:pipeline];
-      [compute setTexture:source atIndex:0];
-      [compute setTexture:outputs[test] atIndex:1];
-      [compute setBuffer:uniforms offset:0 atIndex:0];
-      [compute setImageblockWidth:tile height:tile];
-      [compute dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
-      [compute endEncoding];
+      for (NSUInteger index = 0; index < dispatches; ++index) {
+        id<MTLComputeCommandEncoder> compute = [dispatch computeCommandEncoder];
+        [compute setComputePipelineState:pipeline];
+        [compute setTexture:source atIndex:0];
+        [compute setTexture:outputs[test] atIndex:1];
+        [compute setBuffer:uniforms offset:0 atIndex:0];
+        [compute setImageblockWidth:tile height:tile];
+        [compute dispatchThreadgroups:groups threadsPerThreadgroup:MTLSizeMake(side, side, 1)];
+        [compute endEncoding];
+      }
       if (!complete(dispatch)) return 1;
-      printf("metalblurcheck: group %lux%lu block %lux%lu GPU %.3f ms\n",
-             (unsigned long)side, (unsigned long)side, (unsigned long)tile, (unsigned long)tile,
-             (dispatch.GPUEndTime - dispatch.GPUStartTime) * 1000);
+      double elapsed = (dispatch.GPUEndTime - dispatch.GPUStartTime) * 1000;
+      if (batches == 1 && dispatches == 1) {
+        printf("metalblurcheck: group %lux%lu block %lux%lu GPU %.3f ms\n",
+               (unsigned long)side, (unsigned long)side, (unsigned long)tile, (unsigned long)tile, elapsed);
+      } else {
+        printf("metalblurcheck: %s batch %lu, %lu dispatches, GPU %.3f ms/dispatch\n",
+               test ? "candidate" : "reference", (unsigned long)(batch / 2 + 1),
+               (unsigned long)dispatches, elapsed / dispatches);
+      }
     }
 
     id<MTLCommandBuffer> copy = [queue commandBuffer];
