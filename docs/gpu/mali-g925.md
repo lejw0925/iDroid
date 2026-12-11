@@ -430,8 +430,8 @@ passed on Linux.
 A buffer binding now synchronizes the buffer's own span in the backing copy.
 An allocation can contain several buffers, so the span starts at the buffer's
 offset in the allocation. Synchronization still rounds out to 4 KiB chunks.
-Texture and heap uses and resources reachable through escaped GPU addresses
-still cover the whole backing copy.
+At this stage, texture and heap uses and resources reachable through escaped
+GPU addresses covered the whole backing copy.
 
 Two baseline runs bracketed two runs with the span change. All used
 `gpu/perf/drag.sh home 16` and the same version 252 APK with only
@@ -486,6 +486,43 @@ runs. All four Android crash logs were empty. The 14 copied-memory unit tests
 passed on Linux. The counters build is local at
 `work/vivo/copied-causes/candidate.apk`, SHA-256
 `9d54bd4149e99d3cc7c2919f53ee9c9c01ec4a13be949a890d53015012133204`.
+
+### Synchronizing the rows of buffer-backed textures
+
+Single-level, single-slice 2D textures over a copied buffer now synchronize
+only the bytes between their first row and the end of their last row, with
+row padding included and the span clamped to the buffer. A view retains its
+parent texture's span. Two-plane and tiled textures and textures placed
+directly in a heap continue to synchronize the whole copy.
+
+With the same Home Screen workload and signing certificate, the texture-span
+build used the same APK entries except for `libreims_vgpu.so`. The two earlier
+buffer-span runs give the baseline. GPU thermal status was 0 throughout the
+reported readings.
+
+| Run | CPU copy-in compared | CPU copy-in time | Presented FPS | P95 interval |
+| --- | ---: | ---: | ---: | ---: |
+| Buffer spans 1 | 27.37 GB | 2.77 s | 112.4 | 16.5 ms |
+| Buffer spans 2 | 28.16 GB | 2.89 s | 112.1 | 16.6 ms |
+| Texture spans 1 | 17.45 GB | 1.91 s | 112.5 | 9.1 ms |
+| Texture spans 2 | 18.20 GB | 2.10 s | 112.0 | 16.6 ms |
+
+The short runs averaged 36% fewer CPU-to-GPU comparison bytes and 29% less
+copy-in time, with overlapping frame rates. A separate 117.3-second run
+presented 113.2 FPS across 13,268 intervals. P95 was 11.0 ms, and the longest
+interval was 108.1 ms. That run scanned 117.56 GB and spent 12.55 s in copy-in,
+versus 180.23 GB and 17.79 s in the earlier buffer-span run. The texture-span
+run started at 46.3 °C and ended at 69.6 °C, so the two runs began at different
+temperatures. The range limit accounted for 23.02 GB of whole-copy scans in
+the longer texture-span run. The Android crash log was empty in both short
+texture-span runs and in the longer run.
+
+Twenty targeted Linux tests passed, including a texture view that reads CPU
+writes and writes GPU results to the same two rows after the parent buffer and
+texture handles are dropped. Its unrelated first page stayed out of the sync.
+The Vivo passed triangle and compute readback, IOSurface readback, 1170×2532
+three-attachment framebuffer fetch, surface cleanup, and the nine-context
+stress test. Pixel and compute readback reported zero mismatches.
 
 ## Importing GPU buffer memory on Android
 
