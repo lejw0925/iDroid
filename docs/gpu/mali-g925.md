@@ -283,6 +283,38 @@ presentation interval was 11.1 ms and the longest was 91.5 ms. The Android
 crash buffer was empty and the before and after thermal samples reported
 status 0.
 
+### Direct acquire and latch measurements on Vivo
+
+Three `gpu/perf/drag.sh home 16` runs used a diagnostic build of the bitmap
+APK. Only `libidroidpanel.so` differed. The library recorded the chosen
+timeline, queried a duplicate of each submitted buffer's acquire fence, and
+recorded the latch and present fence from the transaction completion callback.
+It kept the 30 ms window and 1.8 ms margin. Android exposes the latch and
+present fence through transaction stats. [Android NDK SurfaceControl reference](https://developer.android.com/ndk/reference/group/native-activity)
+
+The analysis trimmed one second from each end and joined display timestamps
+to signaled present fences within 0.25 ms. Each run had overlapping latency
+history snapshots throughout the trimmed window. The acquire fence was
+signaled when queried for 196 of 227 matched gaps. Those 196 timestamps
+exactly matched the ready times in SurfaceFlinger latency history.
+
+| Refresh slots skipped | Matched intervals | Next transaction submitted after first missed slot | Next acquire fence signaled ≥2 ms before first missed slot | Next acquire fence signaled after first missed slot | Fence pending at callback |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| One | 193 | 0 | 166 | 2 | 19 |
+| Two or more | 34 | 18 | 2 | 19 | 12 |
+
+The chosen timeline agreed with the reported desired time for all 227 gaps
+after accounting for the 1 ms margin in the requested time. For 191 of the
+193 one-slot gaps, the chosen slot was later than the missed slot. The median
+latch-to-present interval was 9.7 ms for both gap lengths. The longer gaps
+included transactions that had yet to reach the app and others whose fence
+was still pending at callback. The capture cannot assign a per-frame cause
+before the app receives the buffer.
+
+The three runs measured 113.3, 113.7, and 113.1 FPS. Android crash logs were
+empty and the before and after GPU thermal samples had status 0. The
+diagnostic app was removed by reinstalling the verified bitmap APK.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
