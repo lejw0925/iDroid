@@ -562,12 +562,11 @@ words on the restored build.
 The `metalblurcheck` guest test supplies a patterned RGBA16Float source,
 a BGRA8Unorm destination with eight mip levels, and uniforms reconstructed
 from the rounded values in a boot trace. It uses the installed QuartzCore
-library. It initializes the output
-to a sentinel, compares every pixel of each mip with the 20×20 group and
-32×32 imageblock reference, and fails if the reference writes nothing or
-if any pixel differs. For the 558×224 to 566×232 boot workload, a second
-reference dispatch matched every pixel. Two mip levels changed from the
-sentinel.
+library and initializes the output to a sentinel. It compares every pixel
+of each mip with the 20×20 group and 32×32 imageblock reference, and fails
+if the reference writes nothing or if any pixel differs. For the 558×224
+to 566×232 boot workload, a second reference dispatch matched every pixel.
+Two mip levels changed from the sentinel.
 
 Build with `scripts/build-guest.sh`. For this dispatch size, pass the
 eight 32-bit uniform words from buffer index 0 of a local `--trace-draws`
@@ -591,6 +590,56 @@ This comparison rules out substituting those smaller sizes in the renderer.
 The pixel test uses a deterministic input and a reference on the same
 driver. It can check changes to Vulkan translation at fixed Metal dispatch
 dimensions.
+
+#### SPIR-V optimization with the original dispatch dimensions
+
+At 20×20 threads and a 32×32 imageblock, `spirv-opt -O` reduced the
+specialized shader from 30,480 to 23,744 bytes. Both modules passed
+`spirv-val --target-env vulkan1.3`. Each module still had six workgroup
+barriers and twelve image fetch instructions.
+
+In an isolated GPU host on the Vivo, a local diagnostic substituted the
+optimized shader only after the original matched the saved module byte for
+byte. Four runs per variant alternated at the regular GPU floor using the
+558×224 input. Both variants wrote the same 609 pixels with the same values
+and left the remaining pixels at the sentinel. The timing measurements use
+the Metal command buffer's GPU timestamps, with batches divided by 24.
+
+| Measurement | Original | Optimized |
+| --- | ---: | ---: |
+| Median first single-dispatch buffer | 7.468 ms | 7.119 ms |
+| Median single-dispatch buffer after the first two per run | 1.488 ms | 1.889 ms |
+| Median first batch, per dispatch | 2.028 ms | 2.008 ms |
+| Median batch after the first two per run, per dispatch | 1.434 ms | 1.432 ms |
+
+The later batch medians overlapped across runs (1.410–1.454 ms for the
+original and 1.409–1.472 ms for the optimized module). These measurements
+are for the smaller boot dispatch. The optimization ran in an isolated
+diagnostic host. After restarting the original version 281 APK, a 25.8-second
+Home Screen swipe sample measured 112.0 FPS, a 16.5 ms P95 interval and a
+108.1 ms maximum. The Android crash log was empty for that sample.
+
+#### Overlap with other command buffers before GPU execution
+
+Seven earlier pass captures at the regular GPU floor contain 40 display
+waits of at least 12 ms whose matched command buffer took longer to reach
+its first GPU timestamp than to execute. The interval from the end of
+submission to the first GPU timestamp had a 14.09 ms median. The union of
+other traced command buffers' GPU timestamp intervals covered 95.5–99.8%
+of every interval, with 98.8% median coverage. Command buffers tagged with
+the same compositor context accounted for more than half of the interval
+in 38 of 40 cases. In those cases, the overlapping command buffers' longest
+passes were compute dispatches. A 19×28 grid was the largest contributor
+in 29 Home Screen waits. A 26×10 or a 26×12 grid did the same in nine
+Settings waits. Previously matched display producers on the same guest
+queue accounted for at least half in 7 of 40 cases.
+
+The command buffer timestamps include any gaps inside a buffer. This
+overlap measures how long previously submitted work was in progress. The
+pass durations identify the dominant dispatch in each overlapping buffer.
+The existing trace links display producers to their guest queues. Recording
+the queue and role for the other buffers at submission would distinguish
+work on the same queue from work submitted by another compositor queue.
 
 ## Display layer updates
 

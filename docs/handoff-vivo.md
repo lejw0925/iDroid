@@ -78,9 +78,13 @@ On the restored APK, the existing `metalblur` timing test measured a 12.7 ms med
 
 The `metalblurcheck` guest test reproduces a traced boot dispatch with distinct input and output formats and compares every output mip. The 20×20 group with a 32×32 imageblock matched itself on the Vivo. Every smaller group or imageblock tested changed pixels. Preserve the guest dispatch dimensions while optimizing how the runtime translates and schedules it. See the [pixel comparison](gpu/mali-g925.md#pixel-comparison-at-the-compositors-dispatch-dimensions).
 
+An isolated comparison of the original and optimized SPIR-V matched all pixels in the small boot dispatch. Later batch medians were 1.434 ms and 1.432 ms per dispatch at the regular GPU floor. Vivo is running the original version 281 APK again, with a verified APK hash. A 25.8-second Home Screen swipe test presented 112.0 FPS with a 16.5 ms P95, a 108.1 ms maximum, and an empty Android crash log. See the [SPIR-V comparison](gpu/mali-g925.md#spir-v-optimization-with-the-original-dispatch-dimensions).
+
+Across seven existing regular-floor traces, the 40 slow display waits dominated by time before GPU execution overlapped other traced command buffer intervals by 98.8% at the median. Other work from the same compositor context accounted for most of the interval in 38 cases. In 29 Home Screen waits, the dominant overlapping buffers spent the most time in a 19×28 compute dispatch. Settings showed two different grid sizes. See the [command buffer overlap](gpu/mali-g925.md#overlap-with-other-command-buffers-before-gpu-execution).
+
 ## Next experiments
 
-1. Measure the translated imageblock's shared-memory operations and optimize the lowering while preserving the guest's workgroup and imageblock dimensions. Run the pixel comparison and then compare live compositor timings at the regular GPU floor.
+1. Record which guest queue and host operation submitted each GPU command buffer in the long waits. Compare the work ahead of the delayed display producer on Home Screen and Settings before changing submission order.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
