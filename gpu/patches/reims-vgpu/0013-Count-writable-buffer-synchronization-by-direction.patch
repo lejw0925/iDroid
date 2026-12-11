@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:45:36 +0800
+Subject: [PATCH] Count writable buffer synchronization by direction
+
+Publish the counters of each synchronization together, using the scan and timing data the copy path already collects. Keep the existing totals for the host diagnostics.
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ crates/reims-vgpu-vulkan/src/answer.rs        | 21 ++--
+ .../src/rt_platform/copied.rs                 | 98 ++++++++++++-------
+ 2 files changed, 78 insertions(+), 41 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
+index bedce006e928deabdff22b3f6691574c50318a35..7ad5d7d5aa5c3960e2298f11b66521f7237c5244 100644
+--- a/crates/reims-vgpu-vulkan/src/answer.rs
++++ b/crates/reims-vgpu-vulkan/src/answer.rs
+@@ -272,13 +272,20 @@ pub fn count_kind(code: &'static str) {
+ /// Counts `n` more of the kind of code `code` ([`count_kind`]): a kind whose count is an amount,
+ /// such as bytes, rather than how many times it was met. None is nothing.
+ pub fn count_kind_by(code: &'static str, n: u64) {
+-    if n == 0 {
+-        return;
+-    }
+-    let mut counted = COUNTED.lock();
+-    match counted.iter_mut().find(|(c, _)| *c == code) {
+-        Some((_, k)) => *k = k.saturating_add(n),
+-        None => counted.push((code, n)),
++    count_kinds_by([(code, n)]);
++}
++
++/// Adds several amounts together so a snapshot sees a whole update. Zero amounts are ignored.
++pub(crate) fn count_kinds_by(amounts: impl IntoIterator<Item = (&'static str, u64)>) {
++    let mut amounts = amounts.into_iter().filter(|&(_, n)| n != 0);
++    if let Some(first) = amounts.next() {
++        let mut counted = COUNTED.lock();
++        for (code, n) in std::iter::once(first).chain(amounts) {
++            match counted.iter_mut().find(|(c, _)| *c == code) {
++                Some((_, k)) => *k = k.saturating_add(n),
++                None => counted.push((code, n)),
++            }
++        }
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c89a6e9461 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -148,7 +148,8 @@
+ //! into a copy whose writes are dropped ([`STORE_OUTS_CODE`]), and the nanoseconds the syncs took
+ //! ([`SYNC_NS_CODE`]); by kind ([`COMMITS_CODES`], [`BYTES_CODES`], [`NS_CODES`]), the commits that
+ //! use a copy, the bytes the syncs went through (the writable copies' compared, the read-only
+-//! ones' written, the unchanging ones' written again), and their nanoseconds; the commits and
++//! ones' written, the unchanging ones' written again), and their nanoseconds. The writable
++//! comparisons and their nanoseconds are also counted by direction. The commits and
+ //! bytes of the read-only copies by the guest's why ([`WHY_COMMITS_CODES`],
+ //! [`WHY_BYTES_CODES`], `crate::core::platform::values::pages_why`); and as each copy of pages
+ //! whose writes are dropped is made, its KiB, by whether the pages are unchanging and how their
+@@ -184,6 +185,18 @@ pub const IN_BYTES_CODE: &str = "rt-copied-in-bytes";
+ /// pages ([`merging`]).
+ pub const BACK_BYTES_CODE: &str = "rt-copied-back-bytes";
+ 
++/// Writable bytes compared while copying CPU writes in or merging GPU writes back, respectively.
++const COMPARED_BY_DIRECTION: [&str; 2] = [
++    "rt-copied-writable-in-compared-bytes",
++    "rt-copied-writable-back-compared-bytes",
++];
++
++/// Time spent comparing and applying writable changes in each direction.
++const SYNC_NS_BY_DIRECTION: [&str; 2] = [
++    "rt-copied-writable-in-sync-ns",
++    "rt-copied-writable-back-sync-ns",
++];
++
+ /// The code whose count is the copies whose GPU writes a completion did not write back into their
+ /// pages, its command buffer made before a reset of the device that came before it ([`merging`];
+ /// the module's docs, "Not after a reset").
+@@ -371,6 +384,14 @@ fn kind_at(kind: Kind) -> usize {
+     }
+ }
+ 
++/// Where a copy was synchronized.
++#[derive(Clone, Copy)]
++enum SyncPhase {
++    Commit,
++    Modified,
++    Completion,
++}
++
+ /// What the syncs of a commit or of a completion did, counted as they end ([`Tally::count`]).
+ #[derive(Default)]
+ struct Tally {
+@@ -411,26 +432,45 @@ impl Tally {
+         }
+     }
+ 
+-    /// Counts what was noted: at a commit (`commit`), one commit for each kind and why synced.
+-    fn count(&self, commit: bool) {
+-        for (k, &(synced, bytes, ns)) in self.kinds.iter().enumerate() {
+-            if !synced {
+-                continue;
+-            }
+-            if commit {
+-                crate::answer::count_kind(COMMITS_CODES[k]);
+-            }
+-            if bytes > 0 {
+-                crate::answer::count_kind_by(BYTES_CODES[k], bytes);
+-            }
+-            crate::answer::count_kind_by(NS_CODES[k], ns);
+-        }
+-        for (why, &(used, bytes)) in self.whys.iter().enumerate() {
+-            if used {
+-                crate::answer::count_kind(WHY_COMMITS_CODES[why]);
+-                crate::answer::count_kind_by(WHY_BYTES_CODES[why], bytes);
+-            }
+-        }
++    /// Publishes one sync's counts together: at a commit, one commit for each kind synced.
++    fn count(&self, phase: SyncPhase, clock: &crate::os::OsClock, began: MonoTime) {
++        let commit = matches!(phase, SyncPhase::Commit);
++        let merge_back = matches!(phase, SyncPhase::Completion);
++        let direction = usize::from(merge_back);
++        let written_code = if merge_back {
++            BACK_BYTES_CODE
++        } else {
++            IN_BYTES_CODE
++        };
++        let (_, writable_bytes, writable_ns) = self.kinds[kind_at(Kind::Merges)];
++        let elapsed = clock.now_mono().saturating_duration_since(began).as_nanos();
++        let amounts = [
++            (written_code, self.written),
++            (SYNC_NS_CODE, u64::try_from(elapsed).unwrap_or(u64::MAX)),
++            (COMPARED_BY_DIRECTION[direction], writable_bytes),
++            (SYNC_NS_BY_DIRECTION[direction], writable_ns),
++        ];
++        let kinds = self
++            .kinds
++            .iter()
++            .enumerate()
++            .filter(|&(_, &(used, _, _))| used)
++            .flat_map(|(kind, &(_, bytes, ns))| {
++                [
++                    (COMMITS_CODES[kind], u64::from(commit)),
++                    (BYTES_CODES[kind], bytes),
++                    (NS_CODES[kind], ns),
++                ]
++            });
++        let whys = self
++            .whys
++            .iter()
++            .enumerate()
++            .filter(|&(_, &(used, _))| used)
++            .flat_map(|(why, &(_, bytes))| {
++                [(WHY_COMMITS_CODES[why], 1), (WHY_BYTES_CODES[why], bytes)]
++            });
++        crate::answer::count_kinds_by(amounts.into_iter().chain(kinds).chain(whys));
+     }
+ }
+ 
+@@ -871,8 +911,7 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
+             (&clock, at),
+         );
+     }
+-    tally.count(true);
+-    synced(IN_BYTES_CODE, tally.written, &clock, began);
++    tally.count(SyncPhase::Commit, &clock, began);
+ }
+ 
+ /// Tracks writing commits in flight over [`Kind::Drops`] copies so their `writers_in_flight` count
+@@ -927,8 +966,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+     let mut tally = Tally::default();
+     let copied_in = copied.copy_in(named.chunks(&Ranges::EMPTY, copied.len));
+     tally.note(copied, copied_in, (&clock, began));
+-    tally.count(false);
+-    synced(IN_BYTES_CODE, tally.written, &clock, began);
++    tally.count(SyncPhase::Modified, &clock, began);
+ }
+ 
+ /// The completed handler, to run first of a command buffer's, that writes back into the pages
+@@ -981,8 +1019,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+         };
+         tally.note(&u.copied, bytes, (&clock, at));
+     }
+-    tally.count(false);
+-    synced(BACK_BYTES_CODE, tally.written, &clock, began);
++    tally.count(SyncPhase::Completion, &clock, began);
+     if skipped > 0 {
+         crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
+         if !SKIPPED_AT_RESET_SAID.swap(true, Ordering::Relaxed) {
+@@ -999,13 +1036,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+ /// Whether the process logged its first copy left unmerged after a reset ([`merge_back`]).
+ static SKIPPED_AT_RESET_SAID: AtomicBool = AtomicBool::new(false);
+ 
+-/// Counts a sync's `written` bytes as `code`, and its time since `began` on `clock`.
+-fn synced(code: &'static str, written: u64, clock: &crate::os::OsClock, began: MonoTime) {
+-    crate::answer::count_kind_by(code, written);
+-    let took = clock.now_mono().saturating_duration_since(began).as_nanos();
+-    crate::answer::count_kind_by(SYNC_NS_CODE, u64::try_from(took).unwrap_or(u64::MAX));
+-}
+-
+ /// A copy of pages and its base (the module's docs).
+ pub struct Copied {
+     /// The pages' first byte.

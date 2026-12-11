@@ -39,10 +39,12 @@ Three idle-start captures showed that the first slow frame included a 34–54 ms
 
 The new build also recorded a 74.9 ms presentation interval during the first swipe after idle, with a 71 ms gap between guest swap submissions. In a follow-up scheduling capture, SpringBoard's main thread ran for 46.8 ms of a 51 ms submission gap. Simpleperf samples in three further long intervals frequently included SpringBoardHome. See the [scheduler findings](gpu/mali-g925.md#springboard-scheduling-during-the-first-swipe).
 
+The GPU sync counters now distinguish commit-side copy-in from completion-side write-back. Copy-in took 81–82% of measured writable sync time in two Vivo swipe runs. See the [copy measurements](gpu/mali-g925.md#cpu-copy-in-and-gpu-write-back).
+
 ## Next experiments
 
-1. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable. Use the guest kernel and GPU host timings to find changes that can be made in iDroid.
-2. After isolating a reproducible cause, trial one code change. Repeat the same-device A/B test at both cool and throttled temperatures. Check pixels, release fences, surface reuse, crash logs, and frame percentiles.
+1. Attribute CPU copy-in scans to bound buffers, textures, and escaped copies. Use those counts to target a change that preserves CPU writes and GPU readback, then compare the same-device byte counts, frame percentiles, and thermal readings.
+2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing

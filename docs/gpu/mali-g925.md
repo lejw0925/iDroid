@@ -383,6 +383,48 @@ over 11 seconds. The two trial runs presented 111.0 and 116.0 FPS and used
 7.28 and 8.02 CPU seconds. The device was restored to the baseline after the
 comparison.
 
+### CPU copy-in and GPU write-back
+
+The GPU host now reports separate writable-buffer scan and time counters for
+CPU copy-in and GPU write-back. It publishes each synchronization's counts
+together under the statistics lock. To sample a workload, send `SIGUSR1` to
+`libgpuhost.so` before and after it and subtract the two snapshots from the
+`reims-vgpu: degradation counts` lines in `files/gpu-host.log`. The
+`rt-copied-writable-{in,back}-compared-bytes` and
+`rt-copied-writable-{in,back}-sync-ns` pairs add up to the corresponding
+combined writable counters. The time counters sum elapsed time across threads.
+`rt-copied-in-bytes` and `rt-copied-back-bytes` count writes applied.
+
+The comparison used `gpu/perf/drag.sh home 16` on the Vivo, running
+the original APK, two runs with only `libreims_vgpu.so` replaced, and
+the original APK again. Each run presented frames for about 17 seconds.
+
+| Run | Direction | Compared | Applied | Sync time |
+| --- | --- | ---: | ---: | ---: |
+| 1 | CPU to GPU | 30.63 GB | 15.18 MB | 3.12 s |
+| 1 | GPU to CPU | 4.64 GB | 82 B | 0.70 s |
+| 2 | CPU to GPU | 32.55 GB | 14.55 MB | 3.38 s |
+| 2 | GPU to CPU | 5.31 GB | 1.37 MB | 0.81 s |
+
+CPU copy-in accounted for 86–87% of the compared bytes and 81–82% of the
+measured writable sync time. Roughly 0.05% of the CPU-side bytes scanned were
+applied to the GPU copy. The priority is to reduce the CPU-side scanning.
+Known blit ranges already limit scans. Shader buffers still mark their whole
+backing copy, and a shader may also reach buffers through escaped addresses.
+
+SurfaceFlinger measured 112.0 and 111.9 FPS in the original APK and
+111.5 and 112.2 FPS with the new counters. The original runs had a
+9.5–13.9 ms P95 interval and the counter runs had a 16.6 ms P95 interval.
+The runs overlapped in frame rate and host CPU time, with different starting
+temperatures. The Android crash log was empty in all four runs.
+
+The test APK's signature matched the original. The Vivo was restored to the
+original version 252 APK after the comparison. Separately, the new library
+passed `metaltri`, `metalsurf`, and the 1170×2532 three-attachment
+`metalfetch` test through `scripts/test-gpu.sh`, with zero errors in the pixel
+and compute readbacks. The 14 copied-buffer and seven diagnostic unit tests
+passed on Linux.
+
 ## Importing GPU buffer memory on Android
 
 On the Vivo V2419A with its Android 15 Mali r49p1 driver, Vulkan offers no
