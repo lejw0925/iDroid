@@ -64,6 +64,8 @@ The APK workflow requires all four secrets when a keystore is present. Pull requ
 
 To rotate the key, replace all four repository secrets together, update the fingerprint in this document, run a workflow build, verify the APK certificate, and test installation over the previous package. A different certificate cannot update an existing installation without uninstalling it.
 
+At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
+
 ## GitHub handoff checklist
 
 - Repository `lejw0925/iDroid`, branch `main`.
