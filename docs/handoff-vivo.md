@@ -66,6 +66,8 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
+The final local APK check produced `build/apk/idroid.apk` with SHA-256 `2317a5f0f976f98000f8b9ca41ada6944bbce1cba36e7394000d163147aed81e` and the expected certificate fingerprint. The host did not have Go, so `scripts/build-apk.sh` reported that fwprep was omitted. Treat this as a signing and packaging smoke test, then use the full CI build for a distributable APK.
+
 ## GitHub handoff checklist
 
 - Repository `lejw0925/iDroid`, branch `main`.
