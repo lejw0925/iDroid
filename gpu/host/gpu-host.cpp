@@ -1977,9 +1977,11 @@ class Host {
             std::lock_guard<std::mutex> tracing(trace_lock_);
             if (!trace_base_ns_) trace_base_ns_ = done.gpu_start_ns;
             auto it = posted_text_.find({q.create.obj_id, h.seqno});
-            say("cb %s: seq %llu from %.1f ms ran %.1f ms:%s", c.name.c_str(), (unsigned long long)h.seqno,
+            say("cb %s: seq %llu from %.1f ms ran %.1f ms:%s queue=%llu", c.name.c_str(),
+                (unsigned long long)h.seqno,
                 (static_cast<double>(done.gpu_start_ns) - static_cast<double>(trace_base_ns_)) / 1e6,
-                (done.gpu_end_ns - done.gpu_start_ns) / 1e6, it != posted_text_.end() ? it->second.c_str() : " ?");
+                (done.gpu_end_ns - done.gpu_start_ns) / 1e6, it != posted_text_.end() ? it->second.c_str() : " ?",
+                (unsigned long long)q.create.obj_id);
             if (it != posted_text_.end()) posted_text_.erase(it);
             if (posted_text_.size() > 4096) posted_text_.clear();
           }

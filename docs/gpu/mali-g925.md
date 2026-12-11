@@ -664,6 +664,29 @@ measure submission delay and overlap, independently of display-fence waits.
 The traced samples presented 112.2–114.9 FPS. The longest presentation
 interval was 116.4 ms and the Android crash log was empty.
 
+#### Removing duplicate barriers in the 19×28 dispatch
+
+The specialized SPIR-V had three identical workgroup acquire-release barriers
+in a row, separated only by unconditional branches. A diagnostic removed the
+second and third barriers and passed Vulkan 1.3 validation. The runtime
+substituted the result only when the original SPIR-V matched byte for byte.
+The guest kept the 20×20 workgroup and 32×32 imageblock.
+
+Four runs per variant used the 19×28 replay at the regular GPU frequency floor.
+Each run issued six batches of 24 dispatches. Both variants produced the same
+630,750 changed pixels at the same coordinates and matched every other pixel
+across the eight output mips. GPU thermal status was 0 before and after every
+run.
+
+| GPU time per dispatch | Original | With two barriers removed |
+| --- | ---: | ---: |
+| Median first batch | 6.242 ms | 6.551 ms |
+| Median after the first two batches | 5.160 ms | 5.222 ms |
+| Range of later medians across runs | 5.131–5.174 ms | 5.134–5.273 ms |
+
+The two variants had overlapping GPU times. Barrier removal stayed in the
+isolated diagnostic host.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

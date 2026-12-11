@@ -39,6 +39,8 @@ The important milestones on `main` are listed below.
 | `556ebce` | Matched missed refresh slots to direct acquire, latch, and present timing. |
 | `6d12591` | Merged upstream v0.5 at `45d4d35`. |
 | `32d53ea` | Regenerated the merged GPU patch series and kept the Vivo optimizations. |
+| `00a94b2` | Added the `metalblurcheck` guest test for pixel comparisons across output mip levels. |
+| `60114f4` | Linked timed Vulkan submissions to their guest queues and captured the 19×28 Home Screen workload. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
@@ -82,9 +84,13 @@ An isolated comparison of the original and optimized SPIR-V matched all pixels i
 
 Across seven existing regular-floor traces, the 40 slow display waits dominated by time before GPU execution overlapped other traced command buffer intervals by 98.8% at the median. Other work from the same compositor context accounted for most of the interval in 38 cases. In 29 Home Screen waits, the dominant overlapping buffers spent the most time in a 19×28 compute dispatch. Settings showed two different grid sizes. See the [command buffer overlap](gpu/mali-g925.md#overlap-with-other-command-buffers-before-gpu-execution).
 
+Four new traces tied all 6,540 submissions with guest IDs to their queues. All 94 Home Screen submissions delayed by at least 8 ms overlapped most with a buffer containing the 19×28 blur dispatch. The largest overlap was with another buffer on the same queue in 64 cases and an earlier part of the same guest buffer in 30. The new trace passed both targeted Android tests. The 19×28 replay also showed 172,368 incorrect pixels with the 16×16 workgroup. See the [queue trace](gpu/mali-g925.md#overlap-with-other-command-buffers-before-gpu-execution) and [pixel comparison](gpu/mali-g925.md#pixel-comparison-at-the-compositors-dispatch-dimensions).
+
+Removing two duplicate barriers from the Vulkan translation of the 19×28 dispatch preserved every pixel. Four runs per variant measured 5.160 ms per later dispatch for the original and 5.222 ms with the two barriers removed. The experimental shader ran in an isolated GPU host. The installed version 281 APK booted using the existing prepared firmware and its SHA-256 matched the baseline after the trace runs. See the [barrier comparison](gpu/mali-g925.md#removing-duplicate-barriers-in-the-1928-dispatch).
+
 ## Next experiments
 
-1. Record which guest queue and host operation submitted each GPU command buffer in the long waits. Compare the work ahead of the delayed display producer on Home Screen and Settings before changing submission order.
+1. Measure the imageblock scratch loads and texture writes separately in the 19×28 replay. Preserve the original guest workgroup and compare every mip before trying any faster lowering in the full compositor.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

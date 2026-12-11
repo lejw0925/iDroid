@@ -249,7 +249,9 @@ one per line, which replaces the host's `-v` for that boot.
   and commit number. The commit also gives the guest command buffer ID
   (`0` for runtime work without a guest ID). Match that ID to `cbroute` to
   find the guest queue ID and sequence number. Separate Vulkan submissions
-  from one guest command buffer share the same guest ID.
+  from one guest command buffer share the same guest ID. Match the queue ID
+  and sequence number with `queue=` and `seq` in the host's `cb` line to read
+  the command summary from `--trace` or `--trace-draws`.
 - `ikernel --log frames`: besides the swaps, the calls made to the host a second, with
   their time.
 - `tests/guest/metaltri.m` also builds and runs on a Mac against the Mac's Metal: what a
