@@ -931,7 +931,7 @@ The page order alternated in pairs, and a panel capture verified the starting
 page before each wait. The diagnostic APK kept version 282's Vulkan library
 and GPU helper and added logging to the kernel, GPU host and panel JNI library.
 SurfaceFlinger present fences, panel buffer sequence numbers and GPU host copy
-acknowledgements linked 539 of 565 presents in the sampled windows to guest swaps.
+acknowledgements linked 530 of 556 presents in the sampled windows to guest swaps.
 
 Each second-page swipe had one complete presentation interval above 24 ms
 during the touch. In two, the swap entered the queue 15.3–17.1 ms after the
@@ -950,7 +950,7 @@ touch-down came 27.6–84.2 ms after touch-down on the first page and
 GPU host, SpringBoard and backboardd kept their PIDs across all ten swipes.
 
 The second ten-swipe capture also traced shared-event publication and Vulkan
-command completion. It matched 536 of 557 presents to guest swaps. On the
+command completion. It matched 524 of 545 presents to guest swaps. On the
 second page, three swaps reached the queue before the first missed refresh
 and were still waiting for the shared event at that slot. The corresponding
 command streams all included an 18×28 `variable_blur_copy_base_mip_compute`
@@ -987,6 +987,60 @@ After reinstalling and verifying the original signed version 282, a
 21.4-second Home Screen run presented 113.4 FPS with an 11.1 ms P95 and a
 99.8 ms maximum at the start of the captured history. The Android crash
 buffer was empty and the guest and GPU host PIDs held through the run.
+
+#### Full-screen compositor pass during the second-page swipe
+
+A further 14 first-swipe captures added Vulkan timestamps around individual
+render passes and compute dispatches. The two pages were sampled seven times
+each. Screenshots identified the starting page and the traces matched 728 of
+783 presents to guest swaps. In all seven second-page swipes, a complete
+presentation interval lasted 25.0–41.6 ms. Three swaps missed the first slot
+while waiting for their shared GPU events, one entered the queue after the
+slot, and three reached the app 1.1–3.7 ms before or 1.1 ms after it, after
+the shared event was already ready.
+
+Across the seven second-page touch windows, all nine event waits of at least
+12 ms matched a Vulkan submission. Eight had individual pass timings. In
+each of those eight, the final 1170×2532 render pass was the longest and
+took 4.57–6.27 ms. The GPU timestamps directly captured the 18×28 blur copy
+in four of those submissions, at 1.18–1.25 ms each. In the other four,
+the decoded guest command included that dispatch, but the matching Vulkan
+submission had only render pass timestamps. One measured gap of 33.3 ms
+included a 6.17 ms final render pass and a 1.25 ms blur copy at a reported
+338 MHz stack clock. The render pass includes the compositor's glass,
+icon and luminance draws.
+
+Frequency tracing started before each idle interval and retained all trace
+records. The three submissions that crossed the first missed slot while
+waiting for a GPU event ran at a reported 338 MHz. All three processes kept
+their PIDs and the Android crash buffer was empty in all 14 runs. The
+original signed 282 APK and boot arguments were restored after capture.
+A 21.5-second Home Screen swipe run on the restored package measured
+113.6 FPS with an 8.5 ms P95. Its 99.8 ms longest interval began at the
+start of the recorded history. The crash buffer was empty.
+
+#### Temporary GPU frequency floor during second-page swipes
+
+Eight version 282 swipes began on the second Home Screen page after 12 seconds
+of idle. The regular 338 MHz stack floor and a temporary 650 MHz floor
+alternated in pairs within the same boot. The first screenshot contained
+placeholder icons while the compositor was warming up. The other seven
+showed the full set of icons. Measurements use complete intervals between
+the logged guest touch-down and touch-up. The time to the next present also
+includes any buffers queued during the idle window.
+
+| GPU stack floor | Longest interval in each swipe | Swipes with a gap ≥24 ms | Presented FPS during touch |
+| --- | --- | ---: | ---: |
+| 338 MHz | 41.6, 41.6, 41.6, 58.3 ms | 4 of 4 | 106.6–111.3 |
+| 650 MHz | 41.6, 16.7, 41.6, 24.9 ms | 3 of 4 | 109.1–113.6 |
+
+The next present after touch-down arrived after 45.7–47.9 ms at the regular
+floor and 47.1–51.0 ms at the raised floor. Two raised-floor swipes still
+had a 41.6 ms gap during the gesture. GED reported the 650 MHz stack clock
+throughout the first 110 ms of two raised-floor swipes and the first
+available samples of the other two. The effective floor was checked before
+and after every swipe. The Android crash buffer remained empty and the
+regular frequency floor and boot arguments were restored.
 
 ## Display layer updates
 
