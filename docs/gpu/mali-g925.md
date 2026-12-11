@@ -738,6 +738,20 @@ generation can also affect these timings, so the differences do not assign
 an independent cost to each GPU operation. The swipe FPS measurements use
 the installed APK and are separate from the replay.
 
+The translator now emits the cooperative clear for kernel arenas that contain an
+imageblock. It loads push fields in the entry block, clears the arena, and
+synchronizes all Vulkan invocations before the dispatch guards can retire any
+of them. The shader cache version was advanced so existing installations build
+the new modules.
+
+Three interleaved runs per build used `metalblurcheck` with six batches of
+24 dispatches for each output. Discarding the first two batches per output,
+the GPU median fell from 5.182 ms to 0.310 ms per dispatch, a 16.7× speedup
+for this replay. The run medians were 5.165–5.193 ms and 0.280–0.364 ms,
+respectively. Both builds produced identical pixel hashes for all eight
+mips and zero pixel mismatches within each run. The host interpreter also
+verified zero pixels in cells beyond the edge of a partial Metal workgroup.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
