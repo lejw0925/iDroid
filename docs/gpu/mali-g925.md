@@ -819,6 +819,51 @@ with zero readback mismatches. Linux checked 1,952 public shader fixture
 cases across 15 profiles. Regenerating the complete shader hash baseline
 still requires macOS with `metal-as`.
 
+#### Settings touch and scheduler traces
+
+The signed 282 APK ran with `--log frames,frame-stages`. Each sustained
+capture used 22 pairs of 500 ms Android swipes. The trace used the Android
+monotonic clock for swipe markers and scheduler events, guest touch enqueue
+and swap times, Simpleperf samples, and SurfaceFlinger timestamps. The table
+counts presentation intervals entirely within the first and last swipe
+markers. The gesture column uses the guest's touch down and up times.
+
+| Run | Duration | Presented FPS | P95 interval | Longest interval | Intervals ≥24 ms | Entirely within a gesture |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 23.2 s | 114.9 | 8.4 ms | 33.3 ms | 13 | 12 |
+| 2 | 23.3 s | 114.8 | 8.4 ms | 41.6 ms | 15 | 14 |
+| 3 | 23.3 s | 116.1 | 8.4 ms | 25.0 ms | 11 | 8 |
+
+The 41.6 ms interval contained ten touch moves. The guest queued no swaps
+for 43 ms across this interval. Its next swap was queued 4.3 ms after the
+first missed slot and spent 11 ms waiting for its shared event. SurfaceFlinger
+reported that the next presented buffer became ready 18.9 ms after the first
+missed slot. During the 43 ms between submissions, the Preferences main
+thread ran for 23.2 ms, was runnable for 4.1 ms and slept for 15.8 ms.
+SpringBoard's main thread ran for 8.0 ms. Eleven of twelve Preferences
+samples included UIKitCore and SwiftUI in their stacks. The samples leave
+the specific cost within that guest UI work unresolved.
+
+Replaying the earlier 149.8 ms untraced Settings capture placed its maximum
+at the first interval. Its longest later interval was 41.7 ms. The
+124.9 ms instrumented capture placed its maximum 9.511 s after the first
+present. `gpu/perf/drag.sh` now prints the start offset of the longest
+interval when SurfaceFlinger timestamp history is available.
+
+One short trial with an unverified foreground screen had a 274.6 ms gap
+and 64 touch moves while the Preferences main thread slept. Ten further
+short trials captured the screen
+before each first swipe and showed Settings in all ten. Their longest
+interval was 58.3 ms, with 14 touch moves during it. The associated
+47 ms gap between guest swaps included 24.6 ms of running time and
+19.4 ms of sleep on the Preferences main thread. The first trial's
+Settings icons were still loading. The Android crash buffer was empty
+during the sustained runs and the ten screen-verified short trials.
+After restoring the original boot arguments, `gpu/perf/drag.sh settings 16`
+measured 111.9 FPS over 16.9 s. The 41.6 ms maximum began 67 ms after the
+first recorded present. SpringBoard and the GPU host kept their PIDs and
+the Android crash buffer was empty.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

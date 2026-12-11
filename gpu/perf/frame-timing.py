@@ -25,6 +25,9 @@ def histogram(path, layer):
 def latency(path):
     """Read distinct present timestamps from all snapshots of the layer's frame history."""
     gaps = Counter()
+    first_present = None
+    longest_gap = 0
+    longest_offset = None
     previous_end = 0
     # Each snapshot starts with the refresh period on a line of its own.
     for snapshot in re.split(r"^\d+[ \t]*$", path.read_text(), flags=re.M):
@@ -38,12 +41,19 @@ def latency(path):
         new_times = sorted(present for present in times if present > previous_end)
         if not new_times:
             continue
+        if first_present is None:
+            first_present = new_times[0]
         # Only connect overlapping snapshots. A missed poll can let the ring overwrite data.
         if previous_end in times:
             new_times.insert(0, previous_end)
-        gaps.update((b - a) / 1e6 for a, b in zip(new_times, new_times[1:]))
+        for a, b in zip(new_times, new_times[1:]):
+            gap = b - a
+            gaps[gap / 1e6] += 1
+            if gap > longest_gap:
+                longest_gap = gap
+                longest_offset = a - first_present
         previous_end = new_times[-1]
-    return gaps
+    return gaps, longest_offset
 
 
 def percentile(counts, fraction):
@@ -55,7 +65,7 @@ def percentile(counts, fraction):
 
 
 def main(layer, recent, before, after):
-    gaps = latency(recent)
+    gaps, longest_offset = latency(recent)
     origin = "SurfaceFlinger latency history"
     if not gaps:
         previous = histogram(before, layer)
@@ -69,10 +79,13 @@ def main(layer, recent, before, after):
         print("glass: no measurable presentation intervals", file=sys.stderr)
         return 1
     slow = sum(n for ms, n in gaps.items() if ms >= 100)
+    longest = f"max {max(gaps):.1f} ms"
+    if longest_offset is not None:
+        longest += f" at +{longest_offset / 1e9:.3f} s from first present"
     print(f"glass ({origin}, {count} intervals): {1000 * count / elapsed_ms:.1f} fps "
           f"over {elapsed_ms / 1000:.1f} s, "
           f"p50 {percentile(gaps, 0.5):.1f} ms, p95 {percentile(gaps, 0.95):.1f} ms, "
-          f"max {max(gaps):.1f} ms, {slow} intervals ≥100 ms")
+          f"{longest}, {slow} intervals ≥100 ms")
     return 0
 
 

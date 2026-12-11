@@ -54,6 +54,8 @@ Reversing the APK order gave 115.6 FPS on 282 and 113.4 FPS on 281. Intervals of
 
 An instrumented 282 Settings run matched a 124.9 ms presentation gap to a guest swap queued 89.2 ms after the first missed refresh slot. In the same capture, 69 of 71 single-slot gaps had a matched app transaction submitted before that slot. After restoring 282 and removing GPU command tracing, Home Screen swipes presented at 115.2 FPS for 117.0 seconds and Settings at 112.6 FPS for 17.1 seconds. See the [version 282 frame timing](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
 
+The 282 scheduler traces measured 114.8–116.1 FPS in three sustained Settings runs. The longest presentation interval was 41.6 ms. Touches continued through it and Preferences ran for 23.2 ms of the 43 ms between guest submissions. Ten screen-verified short Settings traces peaked at 58.3 ms. The benchmark now locates its longest interval in the capture, which puts the earlier 149.8 ms interval at the start and the separate 124.9 ms interval 9.511 seconds in. See the [Settings touch and scheduler traces](gpu/mali-g925.md#settings-touch-and-scheduler-traces).
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -104,8 +106,8 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 
 ## Next experiments
 
-1. Match the first long presentation interval after idle to guest, GPU, and Android events. The 282 long runs each had a roughly 100 ms gap at the start of the latency history.
-2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
+1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
+2. Compare the first long interval after idle between the first and second Home Screen pages. Record the active SpringBoard threads, the first guest submission and the GPU wait on the same clock.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing
