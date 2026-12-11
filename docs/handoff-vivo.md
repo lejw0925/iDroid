@@ -31,6 +31,8 @@ The important milestones on `main` are listed below.
 | `ff9a886` | Measured writable-buffer synchronization separately at submission and completion. |
 | `fb8feca` | Limited copied-buffer synchronization to the bound buffer's span in a shared slab. |
 | `8bebbad` | Measured which resources force whole-copy comparisons at GPU submission. |
+| `28fd5ad` | Limited synchronization for buffer-backed 2D textures to their rows. |
+| `88b25f9` | Coalesced adjacent 4 KiB chunks before applying the range limit. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
@@ -48,13 +50,15 @@ Synchronizing the bound buffer's span within a shared slab reduced the volume of
 
 Texture use triggered about 98% of the measured CPU-to-GPU comparisons in two Vivo runs. The counts attributed no whole-copy scans to heap use, escaped addresses, or the range limit. See the [texture scan measurements](gpu/mali-g925.md#whole-copy-scans-triggered-by-textures).
 
-The installed build limits synchronization for single-level buffer-backed 2D textures to their rows. Two short Vivo runs averaged 36% fewer CPU-to-GPU comparison bytes and 29% less copy-in time. Over 117.3 seconds, it presented 113.2 FPS with an 11.0 ms P95 interval and an empty Android crash log. See the [texture range measurements](gpu/mali-g925.md#synchronizing-the-rows-of-buffer-backed-textures).
+The texture-span build limits synchronization for single-level buffer-backed 2D textures to their rows. Two short Vivo runs averaged 36% fewer CPU-to-GPU comparison bytes and 29% less copy-in time. Over 117.3 seconds, it presented 113.2 FPS with an 11.0 ms P95 interval and an empty Android crash log. See the [texture range measurements](gpu/mali-g925.md#synchronizing-the-rows-of-buffer-backed-textures).
 
 Coalescing adjacent 4 KiB chunks reduced the volume of scans attributed to the range-count limit by 24% on average in four long Vivo runs. Total comparison volume fell 1.4%. See the [chunk coalescing measurements](gpu/mali-g925.md#coalescing-synchronization-ranges-at-4-kib).
 
+The latest build tracks fragmented ranges with a bounded bitmap. The range-limit count fell to zero in two 117.3-second runs. CPU-to-GPU comparison volume fell 10.0% and copy-in time fell 6.0% against the coalesced baseline. The two bitmap runs presented 113.6 and 113.2 FPS and had empty Android crash logs. See the [bitmap measurements](gpu/mali-g925.md#bitmap-for-fragmented-synchronization-ranges).
+
 ## Next experiments
 
-1. Compare a bounded bitmap for fragmented 4 KiB ranges. Approximately 19 GB per long run still falls back to whole-copy scanning after coalescing.
+1. Correlate missed 120 Hz presentation slots with guest swap and Android layer timelines during sustained swipes. Measure the gaps that remain after reducing copy-in work.
 2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
@@ -77,7 +81,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The installed Vivo test APK is local at `work/vivo/copied-texture/candidate.apk` with SHA-256 `de5a6acd56ad1a7926cbfac3f6b7a1f629fd24eefb824dce46af13a158f09cf3`. The previous buffer-span APK at `work/vivo/copied-span/candidate.apk` is the rollback image and has SHA-256 `436ad978272799f9e4ac5b248a7fc8f417d79c545f470f0940661da1fd922c74`. Both use the version 252 test signing identity.
+The latest Vivo test APK is local at `work/vivo/copied-bitmap/candidate.apk` with SHA-256 `39ece83724e49547f7f5d144c299cd391078236af4bf74b9f9461cad129822c5`. The preceding coalesced-range APK at `work/vivo/copied-chunk/candidate.apk` is the rollback image and has SHA-256 `5ba4d27e274f172978263f5ed4893e3fe17ce6982a15e388aa6858702a25c6f6`. Both use the version 252 test signing identity.
 
 ## GitHub handoff checklist
 

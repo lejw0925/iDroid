@@ -548,6 +548,39 @@ recorded readings. There were no presentation gaps of 100 ms or longer and the
 Android crash logs were empty. Twenty targeted Linux tests and the five Vivo
 GPU regression workloads passed.
 
+### Bitmap for fragmented synchronization ranges
+
+Each copied resource starts with sorted read and write ranges. Either set
+can move to a bitmap when it exceeds 16 disjoint ranges. The bitmap records
+one bit per 4 KiB chunk and grows only as far as the highest recorded chunk,
+up to 16 KiB per set. Uses that require the whole copy and sets beyond that
+limit can still use whole-copy synchronization.
+
+Two runs with the bitmap were bracketed by two runs with 4 KiB coalescing
+alone. All four used `gpu/perf/drag.sh home 110` on the same Vivo, the same
+signing certificate, and APKs differing only in `libreims_vgpu.so`.
+
+| Run | Range-limit comparisons | All CPU copy-in comparisons | CPU copy-in time | Presented FPS | P95 interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Coalesced 1 | 27.60 GB | 119.99 GB | 12.18 s | 113.3 | 9.2 ms |
+| Bitmap 1 | 0 GB | 107.64 GB | 11.51 s | 113.6 | 8.6 ms |
+| Bitmap 2 | 0 GB | 108.05 GB | 11.62 s | 113.2 | 11.1 ms |
+| Coalesced 2 | 24.16 GB | 119.55 GB | 12.42 s | 113.2 | 10.2 ms |
+
+Both bitmap runs eliminated whole-copy scans attributed to the range limit.
+CPU-to-GPU comparison volume fell 10.0% and copy-in time fell 6.0% on average.
+All four runs lasted 117.3 seconds. The bitmap runs started at 53.8 and 70.8 °C.
+GPU thermal status was 0 at all recorded readings. The Android crash logs
+were empty. The longest interval was 108.1 ms with the bitmap and 116.5 ms
+with coalescing alone. Presentation rates overlapped.
+
+Twenty-four targeted Linux tests passed, including the new regression for
+bitmap word boundaries, overlapping reads and writes, and the fallback
+above the bitmap's limit. The Vivo passed triangle and compute readback,
+IOSurface readback, 1170×2532 three-attachment framebuffer fetch, and surface
+cleanup. Its eight completed stress iterations passed and all nine GPU
+contexts closed.
+
 ## Importing GPU buffer memory on Android
 
 On the Vivo V2419A with its Android 15 Mali r49p1 driver, Vulkan offers no
