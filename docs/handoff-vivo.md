@@ -72,9 +72,11 @@ Version 281 traces linked guest swaps to Vulkan image delivery and Android prese
 
 The next traces linked 5,308 display-event waits to Vulkan command completions, including all 83 waits of at least 12 ms. The median time from the start of a slow wait to the GPU end was 13.05–18.57 ms across the three runs. The measured completion-ring wake path took a fraction of a millisecond at the median. Draw tracing narrowed the candidates to backboardd command streams that combined full-screen render passes and blur input copies. See the [shared-event measurements](gpu/mali-g925.md#where-the-vivo-shared-event-wait-is-spent).
 
+Per-pass timing associated every wait of at least 12 ms with its Vulkan producer in three more captures. On the first Home Screen run, the 19×28 blur copy took a median 11.91 ms in long waits. On the second run, 11 of the 18 long waits spent more time before the first GPU timestamp than executing the producer. A temporary 650 MHz GPU stack floor reduced the measured copy outliers. Presented FPS overlapped, and the regular 338 MHz floor was restored. See the [per-pass and frequency measurements](gpu/mali-g925.md#vulkan-pass-timings-during-blur).
+
 ## Next experiments
 
-1. Time individual Vulkan passes within the identified backboardd commands and measure the GPU's frequency and queue dependencies around outliers. Prioritize an optimization that reduces render time and preserves pixel output.
+1. Reproduce the blur input copy with an original Metal test using the measured working sizes and texture formats. Check whether its shader can change workgroup dimensions without observing its partition. Compare copy variants at the regular GPU floor and verify the pixels at the edges and at each mip level.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

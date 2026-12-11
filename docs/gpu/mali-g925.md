@@ -475,6 +475,68 @@ device presented 113.4 FPS over 42.7 seconds of Home Screen swipes.
 The P95 interval was 8.5 ms and the longest interval was 108.2 ms.
 The Android crash buffer was empty.
 
+### Vulkan pass timings during blur
+
+A version 281 diagnostic APK placed Vulkan timestamps before and after each
+render encoder and compute dispatch. Render intervals include the encoder's
+layout transitions and any attachment copies the runtime inserted. The Vulkan
+producer ID and completion time associated the timestamps with every display
+event wait of at least 12 ms in three 17-second captures. The timestamps add
+GPU commands, so these captures are for attribution. The original APK ran
+the same Home Screen swipe sequence at 112.9 FPS before the diagnostics.
+
+| Workload | Waits ≥12 ms | Median before first GPU timestamp | Median GPU span | Median full-size renders | Median compute dispatches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Home Screen 1 | 20 | 1.41 ms | 14.75 ms | 2.98 ms | 11.47 ms |
+| Settings | 30 | 1.08 ms | 10.73 ms | 1.63 ms | 8.48 ms |
+| Home Screen 2 | 18 | 13.10 ms | 2.42 ms | 2.29 ms | 0.00 ms |
+
+The largest timed dispatch on the Home Screen used 19×28 workgroups for the
+blur base-mip copy. Among copies measured in the first capture, its median
+was 5.07 ms when the display waited less than 12 ms, and 11.91 ms when it
+waited longer. It reached 16.34 ms. In Settings, the first copy's 26×12
+dispatch had a 3.00 ms median across shorter waits and 4.91 ms across longer
+waits. All 30 longer Settings waits had two copies. Some decoded Home
+Screen command streams listed a blur copy with no corresponding timed
+compute interval. The timed passes still accounted for nearly all of the
+measured GPU span. In the second Home Screen capture, 11 of the 18 long
+waits spent more time between submission and the first GPU timestamp than
+between the first and last GPU timestamps.
+
+A parallel trace recorded the MediaTek GED frequency events on the host's
+monotonic clock. The first Home Screen capture spent 72.9% of the long
+producers' GPU time at a reported stack frequency of 338 MHz. On Settings,
+the reported 988 MHz stack frequency accounted for 89.5% of the shorter
+producers' GPU time and 2.4% of the longer producers' GPU time. The trace
+reports a device-wide frequency. It observes changes in GPU load and cannot
+attribute a frequency change to the blur dispatch.
+
+The same diagnostic APK was tested with the device's regular 338 MHz stack
+floor and a temporary 650 MHz floor. Both settings used the existing
+988 MHz ceiling. The effective floor was checked before and after each
+capture and against the GED events during it. The second raised-floor Home
+Screen attempt reverted early and was excluded.
+
+| Workload | Stack floor | Presented FPS | Waits ≥12 ms | Median larger copy in those waits |
+| --- | ---: | ---: | ---: | ---: |
+| Home Screen A1 | 338 MHz | 113.2 | 13 | 12.56 ms (6 timed copies) |
+| Home Screen B1 | 650 MHz | 113.6 | 11 | 7.63 ms (3 timed copies) |
+| Home Screen A2 | 338 MHz | 114.2 | 15 | 12.24 ms (10 timed copies) |
+| Settings A1 | 338 MHz | 102.1 | 75 | 5.65 ms (60 timed copies) |
+| Settings B1 | 650 MHz | 110.3 | 20 | 4.50 ms (13 timed copies) |
+| Settings B2 | 650 MHz | 105.9 | 27 | 4.54 ms (19 timed copies) |
+| Settings A2 | 338 MHz | 112.2 | 20 | 5.00 ms (16 timed copies) |
+
+The raised floor shortened these copy outliers, and the presented frame
+rates overlapped. The fastest Settings run used the regular floor. One GPU
+thermal reading reached 77.8 °C in Settings B2, so the final regular-floor
+sample waited for the device to cool. Thermal status remained 0 at the
+sample points, and the Android crash buffers were empty. The regular floor
+was restored after every run. After reinstalling and verifying the original
+version 281 APK, a 42.7-second Home Screen run presented 113.2 FPS. P95 was
+8.8 ms, the longest interval was 124.8 ms and the Android crash buffer was
+empty.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
