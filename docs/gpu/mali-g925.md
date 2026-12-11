@@ -106,6 +106,25 @@ three gaps. The sampling identifies Home Screen work in the critical interval.
 The stripped firmware symbols leave the exact expensive call unresolved.
 The app was restarted with its original logging settings after capture.
 
+### GPU host diagnostics during sustained swipes
+
+Four runs on version 252 alternated the default GPU host's `-v` with a boot
+using only `--surface-ram 1024`, which is also the default arena size.
+Display and failure logging remain active in both modes. The CPU counter
+covers the measurement command's setup and swipes.
+
+| Host call and command statistics | Presented FPS | P95 interval | GPU host CPU time over 22.7 s |
+| --- | ---: | ---: | ---: |
+| Enabled, first run | 112.2 | 16.6 ms | 11.89 s |
+| Disabled, first run | 113.5 | 8.6 ms | 11.56 s |
+| Disabled, second run | 111.1 | 16.6 ms | 12.18 s |
+| Enabled, second run | 112.6 | 11.1 ms | 12.13 s |
+
+The runs presented frames for about 17 seconds each. They started at
+71.7–75.5 °C and ended at 87.4–92.5 °C with GPU thermal throttling. The
+results overlap for both frame rate and CPU time. The phone was returned to
+its default GPU host options.
+
 ## GPU tests on the device
 
 The guest's triangle readback and compute checks passed, as did the IOSurface
