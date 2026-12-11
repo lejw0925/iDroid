@@ -69,14 +69,22 @@ timestamps at 120 Hz. The runs started at different temperatures.
 The GPU thermal HAL reported 57.9 °C before the version 214 run and 69.4 °C
 before version 252. Version 252 reached 87.5 °C with GPU thermal status 3, and
 its Android crash log stayed empty. A single comparison establishes a similar
-presentation rate for this workload. It leaves the cause of the longest
-intervals and the work toward sustained 120 FPS open.
+presentation rate for this workload. Sustained 120 FPS remains open.
 
 On version 252, `scripts/test-gpu.sh` passed triangle and compute readback,
 IOSurface readback in both directions, and the 1170×2532 three-attachment
 framebuffer fetch test with zero incorrect pixels. All three surface cleanup
 contexts and all nine stress contexts closed. Nine guest kernel tests passed
 both with the GPU host and without it.
+
+Three traces of five swipe pairs after 12 seconds of idle averaged 109.8–114.0 FPS.
+One 74.9 ms interval during the first swipe coincided with a 71 ms gap between
+guest swap submissions. The next swap had no measurable queue delay, waited
+10 ms for its GPU events, and returned from the host present call in 1 ms.
+The two 91 ms intervals in these traces straddled the start of the first swipe
+after idle, so they include part of the idle interval. These observations put
+the next measurement before the guest submits the swap. The panel was then
+restarted with only its normal frame log.
 
 ## GPU tests on the device
 

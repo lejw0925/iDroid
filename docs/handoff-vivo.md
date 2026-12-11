@@ -37,11 +37,11 @@ The updated Vivo test package, version 252 from `a89c125`, presented Home Screen
 
 Three idle-start captures showed that the first slow frame included a 34–54 ms gap between guest submissions and a further 19–20 ms GPU shared-event wait. The host present call returned within 1 ms. Eight temporary CPU utilization-floor comparisons did not remove the early 66 ms presentation gaps. The scheduling experiment restored the default settings after every run.
 
-The remaining performance work should therefore use the stage trace before changing scheduling, Vulkan synchronization, or buffer ownership. A platform hint or CPU floor is not a substitute for a measured fix.
+The new build also recorded a 74.9 ms presentation interval during the first swipe after idle, with a 71 ms gap between guest swap submissions. The host present call took 1 ms. Capture the guest compositor's work between submissions to determine what it was waiting on.
 
 ## Next experiments
 
-1. For a focused cold-start or idle-start capture, add `--log frame-stages` to `files/ikernel.args`, collect Android input and SurfaceFlinger timestamps, then remove the option. Compare guest queue time, shared-event wait, host present return, and actual presentation time.
+1. Pair the existing `--log frame-stages` trace with guest `backboardd` scheduling and CPU activity during the first swipe. Correlate Android input arrival, the guest's swap submissions, and SurfaceFlinger presentation on the host monotonic clock.
 2. After isolating a reproducible cause, trial one code change. Repeat the same-device A/B test at both cool and throttled temperatures. Check pixels, release fences, surface reuse, crash logs, and frame percentiles.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
