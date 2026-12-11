@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:59:18 +0800
+Subject: [PATCH] Coalesce copied-buffer ranges in 4 KiB chunks
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ .../src/rt_platform/copied.rs                 | 91 ++++++++++++-------
+ 1 file changed, 57 insertions(+), 34 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index 09c98f108a7bfeff9bc61fa2725e3635728295b0..e734e046e9cbefef8d68dcf4b82f71644a751e49 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -27,12 +27,12 @@
+ //! - **By the bytes a buffer use reaches** ([`Used::buffer_ranges`]): a blit's copy between buffers, a
+ //!   fill of a buffer, and a copy between a buffer and a texture whose rows and images of the
+ //!   texture's format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note
+-//!   the byte ranges of the copy they read or write, of any buffer over it (the copy's own, a
+-//!   heap's in it, one pinned in it), joined where they touch, at most [`MAX_RANGES`] apart a
+-//!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
+-//!   chunk at a time"). Other uses naming a buffer reach its whole span, including its offset in
+-//!   a shared slab: shader bindings, declared buffers, index, indirect, tessellation and
+-//!   visibility result buffers, synchronization, and image copies whose byte ranges are unknown.
++//!   the 4 KiB chunks of the copy they read or write, of any buffer over it (the copy's own, a
++//!   heap's in it, one pinned in it). Adjacent or overlapping chunk ranges are joined before
++//!   applying the [`MAX_RANGES`] limit. Other uses naming a buffer reach its whole span,
++//!   including its offset in a shared slab: shader bindings, declared buffers, index, indirect,
++//!   tessellation and visibility result buffers, synchronization, and image copies whose byte
++//!   ranges are unknown.
+ //!   Single-level 2D textures over a buffer reach their rows including pitch padding. Other
+ //!   textures, heap uses, escaped copies (below), and a range apart from [`MAX_RANGES`] others
+ //!   reach the whole copy. A copy of pages whose GPU writes are
+@@ -606,7 +606,7 @@ impl Drop for Fresh {
+ }
+ 
+ /// A copy a command buffer uses, and the bytes of it its uses can read and can write ([`Used`]),
+-/// as ranges of the copy's bytes from its first, which is its block's.
++/// as ranges of chunks from the start of its block.
+ #[derive(Clone)]
+ pub(super) struct CopyUse {
+     /// The copy.
+@@ -619,15 +619,15 @@ pub(super) struct CopyUse {
+     whole: Option<WholeUse>,
+ }
+ 
+-/// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
++/// The most chunk ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
+ /// from that many takes every byte of the copy, so a sync goes through at most as many runs of
+ /// chunks, plus one for the other side's.
+ const MAX_RANGES: usize = 16;
+ 
+-/// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
++/// The chunks of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ enum Ranges {
+-    /// These ranges of the copy's bytes, by start, no two overlapping or touching, at most
++    /// These ranges of the copy's chunks, by start, no two overlapping or touching, at most
+     /// [`MAX_RANGES`] of them; none where no use reaches it so.
+     Known(Vec<Range<usize>>),
+     /// Every byte of the copy: a use that names no range (the module's docs, "Synced for the
+@@ -644,27 +644,30 @@ impl Ranges {
+         matches!(self, Self::Known(ranges) if ranges.is_empty())
+     }
+ 
+-    /// Adds `bytes`, joined with each range it overlaps or touches; every byte, where it lies
+-    /// apart from [`MAX_RANGES`] ranges already.
+-    fn add(&mut self, bytes: Range<usize>) {
++    /// Adds the chunks intersecting `bytes`, joined with each range they overlap or touch.
++    /// A further disjoint range past [`MAX_RANGES`] covers the whole copy.
++    fn add_bytes(&mut self, bytes: Range<usize>) {
+         let Self::Known(ranges) = self else { return };
+-        let first = ranges.partition_point(|range| range.end < bytes.start);
+-        let count = ranges[first..].partition_point(|range| range.start <= bytes.end);
++        if bytes.is_empty() {
++            return;
++        }
++        let chunks = bytes.start / CHUNK..bytes.end.div_ceil(CHUNK);
++        let first = ranges.partition_point(|range| range.end < chunks.start);
++        let count = ranges[first..].partition_point(|range| range.start <= chunks.end);
+         if count == 0 {
+             if ranges.len() == MAX_RANGES {
+                 *self = Self::All;
+             } else {
+-                ranges.insert(first, bytes);
++                ranges.insert(first, chunks);
+             }
+             return;
+         }
+         let last = first + count - 1;
+-        ranges[first] = bytes.start.min(ranges[first].start)..bytes.end.max(ranges[last].end);
++        ranges[first] = chunks.start.min(ranges[first].start)..chunks.end.max(ranges[last].end);
+         ranges.drain(first + 1..last + 1);
+     }
+ 
+-    /// The union of two sets, rounded out to chunks. Ranges in separate sets can touch the same
+-    /// chunk even when their bytes do not.
++    /// The union of two sets of chunks, visiting each chunk at most once.
+     fn chunks<'a>(
+         &'a self,
+         other: &'a Self,
+@@ -684,8 +687,8 @@ impl Ranges {
+                 (_, Some(_)) => second.split_off_first(),
+                 _ => first.split_off_first(),
+             } {
+-                let start = end.max(next.start / CHUNK);
+-                let past = next.end.div_ceil(CHUNK);
++                let start = end.max(next.start);
++                let past = next.end;
+                 if start < past {
+                     end = past;
+                     return Some(start..past);
+@@ -762,7 +765,7 @@ impl Used {
+     }
+ 
+     /// The command buffer reads, or writes where `writes`, `ranges` of the bytes from `offset` of
+-    /// `copied`, clamped to its length, each joined with those noted before (`Ranges::add`).
++    /// `copied`, clamped to its length, joining the chunks with those noted before.
+     fn add_ranges(
+         &self,
+         copied: &Arc<Copied>,
+@@ -782,10 +785,7 @@ impl Used {
+                         .min(copied.len.to_u64())
+                         .to_usize()
+                 };
+-                let bytes = at(bytes.start)..at(bytes.end);
+-                if !bytes.is_empty() {
+-                    used.add(bytes);
+-                }
++                used.add_bytes(at(bytes.start)..at(bytes.end));
+             }
+         });
+     }
+@@ -1008,7 +1008,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+         return;
+     }
+     let mut named = Ranges::EMPTY;
+-    named.add(bytes);
++    named.add_bytes(bytes);
+     let clock = crate::os::OsClock::new();
+     let began = clock.now_mono();
+     let mut tally = Tally::default();
+@@ -1402,9 +1402,9 @@ mod tests {
+ 
+     #[test]
+     fn blit_ranges_coalesce_clamp_and_fall_back_independently() -> Result<(), &'static str> {
+-        let mut pages = chunks(3);
++        let mut pages = chunks(2 * MAX_RANGES + 1);
+         let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+-        let len = 3 * CHUNK;
++        let len = (2 * MAX_RANGES + 1) * CHUNK;
+         // SAFETY: the pages outlive the copy.
+         let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
+         let used = Used::default();
+@@ -1419,26 +1419,49 @@ mod tests {
+         );
+         used.add_ranges(&copied, true, 0, std::iter::once(1..2));
+         let uses = used.take();
+-        assert_eq!(uses[0].reads, Ranges::Known(vec![10..30, len - 1..len]));
++        assert_eq!(
++            uses[0].reads,
++            Ranges::Known(vec![0..1, 2 * MAX_RANGES..2 * MAX_RANGES + 1])
++        );
+         assert_eq!(
+             uses[0]
+                 .reads
+                 .chunks(&uses[0].writes, len)
+                 .collect::<Vec<_>>(),
+-            [0..1, 2..3],
++            [0..1, 2 * MAX_RANGES..2 * MAX_RANGES + 1],
+         );
++        // Multiple short rows in the same or adjacent chunks still take a single range.
++        used.add_ranges(
++            &copied,
++            true,
++            0,
++            (0..=MAX_RANGES.to_u64()).rev().map(|n| {
++                let start = n * (CHUNK.to_u64() / 2);
++                start..start + 1
++            }),
++        );
++        let uses = used.take();
++        assert_eq!(
++            uses[0].writes,
++            Ranges::Known(std::iter::once(0..MAX_RANGES / 2 + 1).collect())
++        );
++
++        // Disjoint chunk ranges still trigger the fallback independently of reads.
+         used.add_ranges(
+             &copied,
+             true,
+             0,
+-            (0..=MAX_RANGES.to_u64()).map(|n| 2 * n..2 * n + 1),
++            (0..=MAX_RANGES.to_u64()).map(|n| {
++                let start = 2 * n * CHUNK.to_u64();
++                start..start + 1
++            }),
+         );
+         used.add_ranges(&copied, false, 0, std::iter::once(2..3));
+         let uses = used.take();
+         assert_eq!(uses[0].writes, Ranges::All);
+         assert_eq!(
+             uses[0].reads,
+-            Ranges::Known(std::iter::once(2..3).collect())
++            Ranges::Known(std::iter::once(0..1).collect())
+         );
+         Ok(())
+     }
+@@ -1459,7 +1482,7 @@ mod tests {
+             let expected = if shader_writes {
+                 Ranges::All
+             } else {
+-                Ranges::Known(std::iter::once(5..8).collect())
++                Ranges::Known(std::iter::once(0..1).collect())
+             };
+             assert_eq!(uses[0].writes, expected);
+         }

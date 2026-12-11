@@ -50,9 +50,11 @@ Texture use triggered about 98% of the measured CPU-to-GPU comparisons in two Vi
 
 The installed build limits synchronization for single-level buffer-backed 2D textures to their rows. Two short Vivo runs averaged 36% fewer CPU-to-GPU comparison bytes and 29% less copy-in time. Over 117.3 seconds, it presented 113.2 FPS with an 11.0 ms P95 interval and an empty Android crash log. See the [texture range measurements](gpu/mali-g925.md#synchronizing-the-rows-of-buffer-backed-textures).
 
+Coalescing adjacent 4 KiB chunks reduced the volume of scans attributed to the range-count limit by 24% on average in four long Vivo runs. Total comparison volume fell 1.4%. See the [chunk coalescing measurements](gpu/mali-g925.md#coalescing-synchronization-ranges-at-4-kib).
+
 ## Next experiments
 
-1. Test coalescing 4 KiB chunks before applying the range-count limit. The long run attributed 23.02 GB of CPU-to-GPU comparisons to this limit.
+1. Compare a bounded bitmap for fragmented 4 KiB ranges. Approximately 19 GB per long run still falls back to whole-copy scanning after coalescing.
 2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

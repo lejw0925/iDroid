@@ -524,6 +524,30 @@ The Vivo passed triangle and compute readback, IOSurface readback, 1170×2532
 three-attachment framebuffer fetch, surface cleanup, and the nine-context
 stress test. Pixel and compute readback reported zero mismatches.
 
+### Coalescing synchronization ranges at 4 KiB
+
+Copied-memory tracking now rounds to 4 KiB and joins adjacent or overlapping
+chunks before applying the 16-range limit. Reads and writes keep separate
+ranges. Gaps of at least one whole unused chunk still separate ranges.
+
+Two baseline runs bracketed two runs with the change on the same Vivo, using
+`gpu/perf/drag.sh home 110`, the same signing certificate, and APKs differing
+only in `libreims_vgpu.so`.
+
+| Run | Range-limit comparisons | All CPU copy-in comparisons | CPU copy-in time | Presented FPS | P95 interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 1 | 23.11 GB | 116.14 GB | 12.45 s | 113.7 | 8.5 ms |
+| Coalesced 1 | 19.24 GB | 115.28 GB | 11.97 s | 113.7 | 8.6 ms |
+| Coalesced 2 | 19.26 GB | 116.00 GB | 12.17 s | 113.5 | 8.6 ms |
+| Baseline 2 | 27.73 GB | 118.44 GB | 12.19 s | 113.3 | 9.7 ms |
+
+The average volume attributed to the range limit fell 24%. Total scan volume
+fell 1.4% and copy-in time fell 2.0% on average, with overlapping frame rates.
+The four runs lasted 116.9–117.4 seconds with GPU thermal status 0 at the
+recorded readings. There were no presentation gaps of 100 ms or longer and the
+Android crash logs were empty. Twenty targeted Linux tests and the five Vivo
+GPU regression workloads passed.
+
 ## Importing GPU buffer memory on Android
 
 On the Vivo V2419A with its Android 15 Mali r49p1 driver, Vulkan offers no
