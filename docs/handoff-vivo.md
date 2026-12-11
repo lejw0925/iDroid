@@ -52,7 +52,7 @@ Version 282 presented 115.6 FPS over 117.2 seconds of Home Screen swipes, with a
 
 Reversing the APK order gave 115.6 FPS on 282 and 113.4 FPS on 281. Intervals of at least 24 ms fell from 147 to 10. Both 282 desktop captures had their longest intervals at the start of the latency history. Settings on 282 ranged from 111.0 to 115.2 FPS across two runs.
 
-An instrumented 282 Settings run matched a 124.9 ms presentation gap to a guest swap queued 89.2 ms after the first missed refresh slot. In the same capture, 69 of 71 single-slot gaps had a matched app transaction submitted before that slot. See the [version 282 frame timing](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
+An instrumented 282 Settings run matched a 124.9 ms presentation gap to a guest swap queued 89.2 ms after the first missed refresh slot. In the same capture, 69 of 71 single-slot gaps had a matched app transaction submitted before that slot. After restoring 282 and removing GPU command tracing, Home Screen swipes presented at 115.2 FPS for 117.0 seconds and Settings at 112.6 FPS for 17.1 seconds. See the [version 282 frame timing](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
 
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 

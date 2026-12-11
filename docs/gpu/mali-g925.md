@@ -805,6 +805,14 @@ first missed slot. Its shared-event wait was 9.3 ms and the app submitted it
 0.2 ms after the Vulkan image became available. Two other gaps of three
 periods crossed the missed slot while the guest waited for the shared event.
 
+After removing the local GPU tracing arguments and restoring the signed
+282 APK, the sustained Home Screen run presented 115.2 FPS over 117.0 s,
+with an 8.5 ms P95, 19 of 13,474 intervals of at least 24 ms, and a
+91.5 ms maximum. Settings presented 112.6 FPS over 17.1 s, with an 8.5 ms
+P95 and a 149.8 ms maximum. The GPU sensor read 61.3 °C before the Home
+Screen run and 76.9 °C before Settings. Android reported thermal status 0,
+its crash buffer was empty, and SpringBoard and the GPU host kept their PIDs.
+
 The candidate Android GPU binaries also passed the isolated `metaltri`,
 `metalsurf`, and `metalfetch 1170 2532 80 8 3 0 1 1` checks on this phone
 with zero readback mismatches. Linux checked 1,952 public shader fixture
