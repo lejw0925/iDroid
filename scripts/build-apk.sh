@@ -118,10 +118,15 @@ done
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
 (cd "$O" && zip -q base.apk assets/LICENSE)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
-# One signing key for every build, so a new build installs over the last one.
-KS=build/debug.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
-  -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+# One signing key for every build, so a new build installs over the last one. CI can provide
+# the keystore credentials through secrets while local builds keep the Android debug defaults.
+KS=${ANDROID_KEYSTORE_PATH:-build/debug.keystore}
+STOREPASS=${ANDROID_KEYSTORE_PASSWORD:-android}
+KEYALIAS=${ANDROID_KEY_ALIAS:-debug}
+KEYPASS=${ANDROID_KEY_PASSWORD:-$STOREPASS}
+[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass "$STOREPASS" -keypass "$KEYPASS" \
+  -alias "$KEYALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:"$STOREPASS" --key-pass pass:"$KEYPASS" \
+  --ks-key-alias "$KEYALIAS" --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"
 echo "build-apk.sh: version $VERSION_NAME ($VERSION_CODE)"
