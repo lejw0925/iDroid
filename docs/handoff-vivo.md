@@ -61,9 +61,11 @@ The latest build tracks fragmented ranges with a bounded bitmap. The range-limit
 
 In three sustained swipe traces, 166 of 201 intervals that skipped one refresh slot had a subsequent displayed buffer ready at least 2 ms before the slot. For intervals that skipped two or more slots, 40 of 43 subsequent buffers became ready after the first missed slot. A ten-run comparison tested longer eligibility windows, a shorter latch margin, and setting only the vsync ID. The longer windows raised buffer-ready-to-present P95 without a repeatable increase in presented FPS. After restoring the bitmap APK with the 30 ms window and 1.8 ms margin, a 117.4-second run measured 113.1 FPS, an 11.1 ms P95 interval, and a longest interval of 91.5 ms. The Android crash buffer was empty. See the [timing traces](gpu/mali-g925.md#missed-presentation-slots-during-sustained-swipes) and [scheduling comparison](gpu/mali-g925.md#frame-timeline-window-and-latch-margin).
 
+Three further traces recorded actual acquire and present fences from the app. The next frame had already reached the app for all 193 single-slot gaps. It reached the app after the first missed slot for 18 of 34 longer gaps. Where the acquire fence was signaled in the callback, its timestamp matched SurfaceFlinger for all 196 measured gaps. See the [direct fence measurements](gpu/mali-g925.md#direct-acquire-and-latch-measurements-on-vivo).
+
 ## Next experiments
 
-1. Compare the spacing of guest swaps, host submissions, and acquire-fence signals around repeated missed slots. Match transactions by frame token and check whether a frame ahead in the queue delays a ready buffer.
+1. Correlate the guest swap sequence with the GPU host's display sequence around the longer gaps. Time each GPU shared-event wait, the host draw and the buffer delivery to explain transactions that reached the app too late.
 2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
