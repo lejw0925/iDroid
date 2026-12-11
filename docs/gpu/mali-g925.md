@@ -1042,6 +1042,41 @@ available samples of the other two. The effective floor was checked before
 and after every swipe. The Android crash buffer remained empty and the
 regular frequency floor and boot arguments were restored.
 
+#### Comparing one and two Vulkan subpasses on Mali
+
+A diagnostic APK enabled the two-subpass own-inputs render path for the
+same single-sample, multiple-colour attachments on Mali as on Adreno. The
+original and diagnostic APKs used the same signing certificate and differed
+only in `libreims_vgpu.so`. The regular GPU clock floor was in effect. Each
+boot captured two second-page swipes after 12 seconds idle, then measured
+12 Home Screen swipe pairs. Each first screenshot showed some placeholder
+icons. The second showed the completed Home Screen layout.
+
+| Vulkan path | Presented FPS | P95 interval | Longest interval on the second idle-start swipe |
+| --- | ---: | ---: | ---: |
+| One subpass, run 1 | 112.9 | 8.5 ms | 58.2 ms |
+| Two subpasses, run 1 | 114.4 | 8.4 ms | 16.7 ms |
+| Two subpasses, run 2 | 112.4 | 16.6 ms | 25.0 ms |
+| One subpass, run 2 | 114.0 | 8.4 ms | 49.9 ms |
+
+The idle-start column uses the complete capture with no touch timestamps.
+It includes the time between idle frames and the first new frame. The
+four short sustained runs had similar presentation rates. Android crash
+buffers stayed empty and backboardd, SpringBoard and the GPU host kept
+their PIDs within each run. The original APK was restored and verified.
+
+Both Vulkan paths returned zero mismatched pixels over three rounds of the
+1170×2532, three-attachment IOSurface framebuffer-fetch test. A combined
+`MIXED` + `READ0` case exposed a mistake in `metalfetch`'s expected red
+channel. The expected value accumulated across rounds and draws, while the
+test's colour-0-only draw replaced red before each fetch. The expected values
+now follow those draws and the per-round seed. Both GPU paths also passed
+three rounds with red carried across rounds and a separate one-round test
+with one resetting draw per cell. Those device tests used the existing test
+binary in modes where its old expected values agree with the corrected ones.
+The corrected calculation passed a standalone host check. Rebuilding the
+full test binary requires the iOS SDK.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

@@ -33,8 +33,9 @@
 //               pass leaves does not change while the draw both blends and reads in place
 //       READ0   1: with THREE, the reading draws read colour 0 too and raise its red by a 64th,
 //               and every round after the first loads colour 0 in place of clearing it, as Core
-//               Animation's compositing pass loads its framebuffer: colour 0 carries the earlier
-//               rounds' draws. With OVERLAP, each of those draws is two triangles over each other
+//               Animation's compositing pass loads its framebuffer. The seed and colour-0-only
+//               draws overwrite this value when enabled. With OVERLAP, each reading draw uses
+//               two triangles over each other.
 //       TILES   K: with READ0, each reading draw is the target in tiles of 8 by 8 pixels, two
 //               triangles each, all of them K times over in one draw: each pixel is covered by K
 //               small triangles far apart in the draw, as a mesh's overlapping edges cover it
@@ -302,12 +303,14 @@ int main(int argc, char** argv) {
             want[0] = inside ? draws * 0.125f : 0;
             want[1] = 0;
             want[2] = short_pass ? -1 : inside ? draws * 0.25f : 0;
-            // The colour-0-only draws overwrite colour 0, so only colours 1 and 2 carry the
-            // chain; colour 0 is what the last fetch wrote from them.
-            if (mixed) want[0] = inside ? draws * 0.125f : 0;
-            if (read0) {  // colour 0's red carries every round's draws; its green and blue are the chain's
-              const float steps = draws * (tiles ? tiles : overlap ? 2 : 1);
-              want[0] = inside ? (round + 1) * steps / 64.0f : 0;
+            if (read0) {
+              const int per_draw = tiles ? tiles : overlap ? 2 : 1;
+              const int steps = draws * per_draw;
+              // The seed resets red once per round. A colour-0-only draw resets it before
+              // each fetch. Colours 1 and 2 still accumulate every fetch in the round.
+              int red_steps = noseed ? (round + 1) * steps : steps;
+              if (mixed) red_steps = per_draw;
+              want[0] = inside ? red_steps / 64.0f : 0;
               want[1] = inside ? fminf(1, steps * 0.125f) : 0;
               want[2] = inside ? fminf(1, steps * 0.25f) : 0;
             }
