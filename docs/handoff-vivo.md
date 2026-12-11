@@ -33,6 +33,8 @@ The important milestones on `main` are listed below.
 | `8bebbad` | Measured which resources force whole-copy comparisons at GPU submission. |
 | `28fd5ad` | Limited synchronization for buffer-backed 2D textures to their rows. |
 | `88b25f9` | Coalesced adjacent 4 KiB chunks before applying the range limit. |
+| `665ed37` | Replaced the fragmented-range fallback with a bounded bitmap. |
+| `a3f7017` | Correlated missed Android presentation slots with buffer readiness on Vivo. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
@@ -56,9 +58,11 @@ Coalescing adjacent 4 KiB chunks reduced the volume of scans attributed to the r
 
 The latest build tracks fragmented ranges with a bounded bitmap. The range-limit count fell to zero in two 117.3-second runs. CPU-to-GPU comparison volume fell 10.0% and copy-in time fell 6.0% against the coalesced baseline. The two bitmap runs presented 113.6 and 113.2 FPS and had empty Android crash logs. See the [bitmap measurements](gpu/mali-g925.md#bitmap-for-fragmented-synchronization-ranges).
 
+In three sustained swipe traces, 167 of 244 intervals with a missed refresh slot had a subsequent displayed buffer ready at least 2 ms before the missed slot and a desired time after it. A ten-run comparison tested longer eligibility windows, a shorter latch margin, and setting only the vsync ID. The longer windows raised buffer-ready-to-present P95 without a repeatable increase in presented FPS. The 30 ms window and 1.8 ms latch margin stay in the production APK. See the [timing traces](gpu/mali-g925.md#missed-presentation-slots-during-sustained-swipes) and [scheduling comparison](gpu/mali-g925.md#frame-timeline-window-and-latch-margin).
+
 ## Next experiments
 
-1. Correlate missed 120 Hz presentation slots with guest swap and Android layer timelines during sustained swipes. Measure the gaps that remain after reducing copy-in work.
+1. Compare the spacing of guest swaps, host submissions, and acquire-fence signals around repeated missed slots. Match transactions by frame token and check whether a frame ahead in the queue delays a ready buffer.
 2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

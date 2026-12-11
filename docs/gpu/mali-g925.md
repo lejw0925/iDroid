@@ -242,6 +242,33 @@ miss an earlier slot when its desired time is later. The trace alone does
 not establish that changing this time would have let SurfaceFlinger latch
 the buffer at that slot. [Android NDK SurfaceControl reference](https://developer.android.com/ndk/reference/group/native-activity)
 
+### Frame timeline window and latch margin
+
+An instrumented APK replaced only `libidroidpanel.so` from the `665ed37`
+bitmap build. Ten `gpu/perf/drag.sh home 16` runs bracketed the four candidate
+settings with the existing 30 ms window and 1.8 ms latch margin. Each
+candidate ran twice in reverse order, with the same guest boot and Android
+display mode. FPS and presentation intervals cover the full SurfaceFlinger
+samples. Buffer-ready-to-present P95 trims the first and last second.
+
+| Setting | Presented FPS | Presentation interval P95 | Buffer-ready-to-present P95 | Selection fallbacks at the window limit |
+| --- | ---: | ---: | ---: | ---: |
+| 30 ms window, 1.8 ms margin | 113.5, 113.8 | 8.4, 8.5 ms | 21.84, 21.05 ms | 27, 25 |
+| 38 ms window | 114.1, 113.8 | 8.5, 8.5 ms | 24.03, 25.83 ms | 6, 10 |
+| 46 ms window | 115.4, 113.7 | 8.5, 8.5 ms | 27.49, 23.73 ms | 1, 0 |
+| 30 ms window, vsync ID alone | 113.8, 112.6 | 8.5, 11.1 ms | 21.54, 21.53 ms | 33, 32 |
+| 30 ms window, 0.5 ms margin | 112.8, 113.0 | 16.5, 13.9 ms | 21.03, 20.96 ms | 20, 26 |
+
+The 38 and 46 ms windows reduced fallbacks at the window limit and raised
+buffer-ready-to-present P95 in both repetitions. The 115.4 FPS result at
+46 ms fell to 113.7 FPS on repetition. The vsync-ID-only setting omitted
+`ASurfaceTransaction_setDesiredPresentTime` for the selected slot. It still
+produced gaps with a buffer ready at least 2 ms before the first missed slot
+in both runs. The shorter latch margin increased the P95 presentation interval
+in both runs. Android's crash buffer was empty for all ten runs and the GPU
+thermal status sampled before and after each run was 0. The production APK
+keeps the 30 ms window and 1.8 ms margin.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
