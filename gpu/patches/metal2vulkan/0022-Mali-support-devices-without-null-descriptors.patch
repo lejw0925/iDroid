@@ -18,8 +18,7 @@ Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
  .../metal2vulkan-runtime/src/tests/floor.rs   | 214 +++--
  .../src/tests/viewports.rs                    |  15 +-
  .../profiles/runtime-floor.json               |   4 -
- crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- 14 files changed, 1354 insertions(+), 382 deletions(-)
+ 13 files changed, 1353 insertions(+), 381 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/dummies.rs
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
@@ -2514,16 +2513,3 @@ index b4afd9d3fdad82abccdfdfd92dff45ebd03fc8a5..7e71a5b87336ef81e40bce5c8d0045e1
          "VkPhysicalDeviceLineRasterizationFeaturesEXT": {
            "bresenhamLines": true
          }
-diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 3229ec94483cdbcc8d9f3c806d0e4728a524166c..0b1a25faf37a93119c138235507385a076be5486 100644
---- a/crates/metal2vulkan/src/cache/mod.rs
-+++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
- /// unchanged version, and its bless records the version. Independent of the crate's version and of
- /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
- /// history.
--pub const SEMANTICS_VERSION: u32 = 2425;
-+pub const SEMANTICS_VERSION: u32 = 2424;
- 
- /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
- /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
