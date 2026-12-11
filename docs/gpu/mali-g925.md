@@ -409,8 +409,8 @@ the original APK again. Each run presented frames for about 17 seconds.
 CPU copy-in accounted for 86–87% of the compared bytes and 81–82% of the
 measured writable sync time. Roughly 0.05% of the CPU-side bytes scanned were
 applied to the GPU copy. The priority is to reduce the CPU-side scanning.
-Known blit ranges already limit scans. Shader buffers still mark their whole
-backing copy, and a shader may also reach buffers through escaped addresses.
+Known blit ranges already limit scans. At the time of this measurement, binding
+a shader buffer marked its whole backing copy.
 
 SurfaceFlinger measured 112.0 and 111.9 FPS in the original APK and
 111.5 and 112.2 FPS with the new counters. The original runs had a
@@ -424,6 +424,38 @@ passed `metaltri`, `metalsurf`, and the 1170×2532 three-attachment
 `metalfetch` test through `scripts/test-gpu.sh`, with zero errors in the pixel
 and compute readbacks. The 14 copied-buffer and seven diagnostic unit tests
 passed on Linux.
+
+### Synchronizing buffer spans in shared slabs
+
+A buffer binding now synchronizes the buffer's own span in the backing copy.
+An allocation can contain several buffers, so the span starts at the buffer's
+offset in the allocation. Synchronization still rounds out to 4 KiB chunks.
+Texture and heap uses and resources reachable through escaped GPU addresses
+still cover the whole backing copy.
+
+Two baseline runs bracketed two runs with the span change. All used
+`gpu/perf/drag.sh home 16` and the same version 252 APK with only
+`libreims_vgpu.so` replaced. GPU temperatures were 51.7–65.1 °C at the start
+and 64.9–74.2 °C at the end, with no GPU thermal throttling reported.
+
+| Run | CPU copy-in compared | GPU write-back compared | GPU write-back time | Presented FPS | P95 interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 1 | 29.22 GB | 3.89 GB | 622 ms | 112.0 | 8.5 ms |
+| Buffer spans 1 | 28.57 GB | 0.89 GB | 164 ms | 111.4 | 16.6 ms |
+| Buffer spans 2 | 29.83 GB | 0.96 GB | 190 ms | 112.7 | 8.9 ms |
+| Baseline 2 | 28.14 GB | 3.79 GB | 599 ms | 112.5 | 13.9 ms |
+
+GPU write-back compared 76% fewer bytes and took 71% less time on average.
+The CPU-to-GPU scan volume and frame rates overlapped. The longest gap with
+the change was 158.1 ms between the first two presentations sampled in the
+second run. Android recorded no app crashes during the four runs.
+
+On Linux, 20 tests passed, including a pinned-buffer regression with
+read-only and writable copies, shader and blit synchronization, Managed
+buffers, and escaped addresses. The Vivo passed triangle and compute readback,
+IOSurface readback, 1170×2532 framebuffer fetch, and surface cleanup. Eight
+triangle runs passed in the stress test, and all nine GPU contexts closed,
+including the context that was killed.
 
 ## Importing GPU buffer memory on Android
 

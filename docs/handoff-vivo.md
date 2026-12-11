@@ -28,6 +28,7 @@ The important milestones on `main` are listed below.
 | `2da0714` | Merged upstream `main`. |
 | `e156431` | Restored reproducible GPU patch application and preserved the shader cache version. |
 | `a89c125` | Preserved local launchd jobs during policy migration and restored `fwprep job -policy-only`. |
+| `ff9a886` | Measured writable-buffer synchronization separately at submission and completion. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
@@ -40,6 +41,8 @@ Three idle-start captures showed that the first slow frame included a 34–54 ms
 The new build also recorded a 74.9 ms presentation interval during the first swipe after idle, with a 71 ms gap between guest swap submissions. In a follow-up scheduling capture, SpringBoard's main thread ran for 46.8 ms of a 51 ms submission gap. Simpleperf samples in three further long intervals frequently included SpringBoardHome. See the [scheduler findings](gpu/mali-g925.md#springboard-scheduling-during-the-first-swipe).
 
 The GPU sync counters now distinguish commit-side copy-in from completion-side write-back. Copy-in took 81–82% of measured writable sync time in two Vivo swipe runs. See the [copy measurements](gpu/mali-g925.md#cpu-copy-in-and-gpu-write-back).
+
+Synchronizing the bound buffer's span within a shared slab reduced the volume of GPU-to-CPU comparisons by 76% in a four-run Vivo comparison. CPU-to-GPU scanning remains the larger workload. See the [buffer span measurements](gpu/mali-g925.md#synchronizing-buffer-spans-in-shared-slabs).
 
 ## Next experiments
 

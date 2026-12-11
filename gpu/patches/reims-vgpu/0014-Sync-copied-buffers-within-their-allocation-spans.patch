@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 00:02:00 +0800
+Subject: [PATCH] Sync copied buffers within their allocation spans
+
+Keep the whole block for heap, texture, and escaped uses. A binding of a buffer placed in shared pages covers its offset and length, so other buffers from the same slab need no sync for that binding.
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ .../reims-vgpu-vulkan/src/rt_platform/blit.rs |  2 +-
+ .../src/rt_platform/buffer.rs                 | 19 ++++++++
+ .../src/rt_platform/copied.rs                 | 46 +++++++++++--------
+ 3 files changed, 47 insertions(+), 20 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+index 2de4fdfc97f7954f6793a17ca8a344af870c9a1a..0e7a426fd05adc78ae86bead8e5919ae630fda83 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/blit.rs
+@@ -443,7 +443,7 @@ fn copy_bytes(
+     if buffer.copied().is_some() {
+         match buffer_image_ranges(texture.rt().descriptor(), size, lies, option) {
+             Some(ranges) => used.buffer_ranges(buffer, !into, ranges),
+-            None => used.add(buffer.copied(), !into),
++            None => used.buffer_span(buffer, !into),
+         }
+     }
+     Ok(())
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 9b2b433e6aac1b53166dab07a20a325020c3df16..439e57166267dac7baf2f21bbd90fe15f451c03b 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -6351,6 +6351,25 @@ mod tests {
+                 pinned.copied().is_some(),
+                 "drops: {drops}: it holds the copy"
+             );
++            // A binding without a narrower range takes the pinned buffer's own page. The
++            // unrelated first page is synchronized only if a use reaches it too.
++            let copy = pinned.copied().expect("the pinned buffer's copy");
++            let copied_bytes = HostPtr::from_ptr(
++                copy.block()
++                    .and_then(|block| block.contents)
++                    .expect("the copy's mapping")
++                    .as_ptr(),
++            );
++            // SAFETY: the two pages were allocated above and the GPU is idle.
++            unsafe {
++                pages.as_ptr::<u8>().write(0x33);
++                pages.wrapping_add(page + 64).as_ptr::<u8>().write(0x44);
++            }
++            let uses = super::super::copied::Used::default();
++            uses.buffer_read(&pinned);
++            super::super::copied::copy_in(&uses.take());
++            assert_eq!(read(copied_bytes, 1), [0x11]);
++            assert_eq!(read(copied_bytes.wrapping_add(page + 64), 1), [0x44]);
+             let (out, source) = (of(64), of(64));
+             // SAFETY: the Shared buffer's 64 bytes, mapped while it lives, and the test's pages,
+             // which no command buffer in flight uses.
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index f87b4f5faef43e664d03ff6394b129c89a6e9461..3be9681fbeca15da73963cc2cc894fe1dbef9db8 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -24,20 +24,17 @@
+ //!   shader-write or atomic usage bound to a shader's slot and a resource declared for writing
+ //!   can; an index, indirect or tessellation factor buffer, a blit's source, another texture
+ //!   bound to a shader's slot and a resource declared for reading alone cannot.
+-//! - **By the bytes a blit reaches** ([`Used::buffer_ranges`]): a blit's copy between buffers, a
++//! - **By the bytes a buffer use reaches** ([`Used::buffer_ranges`]): a blit's copy between buffers, a
+ //!   fill of a buffer, and a copy between a buffer and a texture whose rows and images of the
+ //!   texture's format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note
+ //!   the byte ranges of the copy they read or write, of any buffer over it (the copy's own, a
+ //!   heap's in it, one pinned in it), joined where they touch, at most [`MAX_RANGES`] apart a
+ //!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
+-//!   chunk at a time"). Every other use reaches every byte, and syncs the whole of the copy: a
+-//!   buffer bound to a shader's slot or declared with `useResource:`, whose shader may reach any
+-//!   byte through its address; an index, indirect or tessellation factor buffer, whose bytes the
+-//!   GPU reads where the arguments say as the work runs; a texture or a heap over the copy, an
+-//!   attachment, a visibility result buffer, whose bytes no range names; a synchronize of a
+-//!   buffer, which writes all of it; a copy between a buffer and a texture of a combined depth
+-//!   and stencil format with no option, which names neither aspect's bytes; a range apart from
+-//!   [`MAX_RANGES`] others; and an escaped copy (below). A copy of pages whose GPU writes are
++//!   chunk at a time"). Other uses naming a buffer reach its whole span, including its offset in
++//!   a shared slab: shader bindings, declared buffers, index, indirect, tessellation and
++//!   visibility result buffers, synchronization, and image copies whose byte ranges are unknown.
++//!   Texture and heap uses, escaped copies (below), and a range apart from [`MAX_RANGES`] others
++//!   still reach the whole copy. A copy of pages whose GPU writes are
+ //!   dropped is written whole, whatever its uses reach, at a commit whose uses can write it, at
+ //!   each sync while such a command buffer is in flight and at the first after ("Writes
+ //!   dropped"), and one of unchanging pages whole again at each completion ("Unchanging pages").
+@@ -593,10 +590,9 @@ impl Drop for Fresh {
+ pub(super) struct CopyUse {
+     /// The copy.
+     copied: Arc<Copied>,
+-    /// The bytes its uses can read: a blit's sources' ranges, or every byte for any other use.
++    /// The ranges its uses can read, or the entire copy where the range is not known.
+     reads: Ranges,
+-    /// The bytes its uses can write: a blit's destinations' ranges, or every byte for any other
+-    /// use that can write it; none where its uses can only read it.
++    /// The ranges its uses can write, or the entire copy where the range is not known.
+     writes: Ranges,
+ }
+ 
+@@ -765,16 +761,28 @@ impl Used {
+         });
+     }
+ 
+-    /// The command buffer uses `buffer` where its work can write it (bound to a shader's slot, a
+-    /// synchronize): its copy, where it lies over one.
++    /// A use of the whole buffer that may write it (a shader binding or synchronization).
+     pub(super) fn buffer(&self, buffer: &RtBuffer) {
+-        self.add(buffer.copied(), true);
++        self.buffer_span(buffer, true);
+     }
+ 
+-    /// The command buffer's work reads `buffer` alone (as indices, as an indirect or tessellation
+-    /// factor buffer): its copy, where it lies over one.
++    /// A read of the whole buffer (indices, indirect arguments or tessellation factors).
+     pub(super) fn buffer_read(&self, buffer: &RtBuffer) {
+-        self.add(buffer.copied(), false);
++        self.buffer_span(buffer, false);
++    }
++
++    /// A use with no finer range reaches the buffer's span in the copy.
++    pub(super) fn buffer_span(&self, buffer: &RtBuffer, writes: bool) {
++        let Some(copied) = buffer.copied() else {
++            return;
++        };
++        let buffer = buffer.rt();
++        self.add_ranges(
++            copied,
++            writes,
++            buffer.offset(),
++            std::iter::once(0..buffer.length()),
++        );
+     }
+ 
+     /// The command buffer uses `heap`, whose resources its work can write: its copy, where it lies
+@@ -789,7 +797,7 @@ impl Used {
+     pub(super) fn resource(&self, resource: &ResourceRef<'_, RtPlatform>, usage: u64) {
+         let reads_alone = usage != 0 && usage & !(USAGE_READ | USAGE_SAMPLE) == 0;
+         match resource {
+-            ResourceRef::Buffer(buffer) => self.add(buffer.copied(), !reads_alone),
++            ResourceRef::Buffer(buffer) => self.buffer_span(buffer, !reads_alone),
+             ResourceRef::Texture(texture) => self.add(texture.copied(), !reads_alone),
+             ResourceRef::Icb(_) => {}
+         }
