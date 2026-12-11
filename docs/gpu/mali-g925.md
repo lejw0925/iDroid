@@ -421,6 +421,60 @@ arguments and verified by SHA-256. With the Settings coordinate override in
 with a 16.6 ms P95 interval and a 50.0 ms maximum. The Android crash buffer
 was empty for that run.
 
+### Where the Vivo shared-event wait is spent
+
+Two Home Screen swipe runs and one Settings scroll traced the GPU command
+that signalled each display event on version 281. The runs used the same
+16-pair gesture sequence and vendor Vulkan driver. Android presented
+112.2 and 113.7 FPS on the Home Screen and 113.7 FPS in Settings. The
+before and after GPU thermal samples reported status 0, and the Android
+crash buffers were empty. One uninstrumented Home Screen run before
+installation presented 112.1 FPS.
+
+The trace matched the event port name and value to the display listen
+ring, then linked the publisher's shared-event object to the Vulkan
+command and its calibrated timestamps. Of 5,353 successful waits in the
+trimmed windows, 5,308 had a unique matching ring record and command
+completion. This included all 83 waits of at least 12 ms. Every matched
+signal was published by its command buffer's completion handler.
+
+| Workload | Waits ≥12 ms | Median wait | Median wait start to GPU end | Median GPU work span | Median GPU end to completion handler | Median ring post start to consumer | Median consumer to wait return |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Home Screen, run 1 | 26 | 19.21 ms | 18.57 ms | 15.32 ms | 0.46 ms | 0.01 ms | 0.09 ms |
+| Settings | 31 | 13.89 ms | 13.05 ms | 10.80 ms | 0.55 ms | 0.03 ms | 0.08 ms |
+| Home Screen, run 2 | 26 | 18.73 ms | 18.25 ms | 8.25 ms | 0.43 ms | 0.01 ms | 0.08 ms |
+
+The table summarizes each phase independently. The difference between
+the command's first and last GPU timestamps includes any GPU-side
+waits and work within that range. The interval between Vulkan
+submission and that first GPU timestamp exceeded the work span for
+20 of the 52 slow Home Screen waits and 3 of the 31 slow Settings waits.
+No display-ring post required a retry for these waits.
+
+The Android trace associated 20 of 21 longer presentation gaps whose
+next transaction came in after the first missed slot with a Vulkan
+producer. In 11 cases, the producer's GPU end timestamp was already
+after that slot. In the other nine, it was at most 3.9 ms before the
+slot. This separates GPU-side delays from publication and display
+delivery, with enough cases in both groups to keep them distinguishable
+in future render-pass comparisons.
+
+Two more runs enabled the host's `--trace-draws`. The backboardd queue
+sequence, event object, and event value identified the command stream
+for all 20 slow Home Screen waits and all 29 slow Settings waits in
+those runs. Every matched command stream included at least two
+1170×2532 render passes and a `variable_blur_copy_base_mip_compute`
+dispatch. The slow Settings streams also used `variable_blur_frag_lph`
+and 28 of the 29 had a second copy dispatch. The longest GPU work spans
+were 19.72 ms on the Home Screen and 14.53 ms in Settings. The
+command-buffer timestamp covers all its passes, so the trace cannot
+attribute those spans to an individual draw or dispatch.
+
+After restoring the original version 281 APK and logging arguments, the
+device presented 113.4 FPS over 42.7 seconds of Home Screen swipes.
+The P95 interval was 8.5 ms and the longest interval was 108.2 ms.
+The Android crash buffer was empty.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

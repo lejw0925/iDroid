@@ -70,9 +70,11 @@ Three further traces recorded actual acquire and present fences from the app. Th
 
 Version 281 traces linked guest swaps to Vulkan image delivery and Android presentation. In 13 longer gaps the next frame reached the app after the first missed slot. The guest was still waiting for its shared event in seven. The diagnostic runs presented 113.1 FPS on the Home Screen and 111.7 FPS in Settings. Three first-swipe captures per screen found SpringBoard running for 25.3 ms of one 25.5 ms gap between Home Screen swap submissions. See the [GPU pipeline and first-swipe measurements](gpu/mali-g925.md#guest-swap-through-android-presentation-on-vivo).
 
+The next traces linked 5,308 display-event waits to Vulkan command completions, including all 83 waits of at least 12 ms. The median time from the start of a slow wait to the GPU end was 13.05–18.57 ms across the three runs. The measured completion-ring wake path took a fraction of a millisecond at the median. Draw tracing narrowed the candidates to backboardd command streams that combined full-screen render passes and blur input copies. See the [shared-event measurements](gpu/mali-g925.md#where-the-vivo-shared-event-wait-is-spent).
+
 ## Next experiments
 
-1. Match shared events by name and value from the Vulkan producer's submission and completion through the GPU host's display ring to ikernel's wait. Use that split to choose a fix for the longer waits.
+1. Time individual Vulkan passes within the identified backboardd commands and measure the GPU's frequency and queue dependencies around outliers. Prioritize an optimization that reduces render time and preserves pixel output.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
