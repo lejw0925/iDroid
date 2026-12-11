@@ -8,7 +8,8 @@
 # the glass for the panel's layer, and the GPU's clock and load.
 # The drags go through Android's own input, as a finger's do: some vendors only raise their
 # refresh rate for this input. That takes root (`su`; adb's shell may not inject input).
-# Swipe coordinates scale to the display. The Settings icon's place assumes the initial layout.
+# Swipe coordinates scale to the display. Set IDROID_SETTINGS_ICON="X Y" if Settings has
+# moved from its default position (coordinates normalized to the guest display).
 # IDROID_TARGET (scripts/device.sh) says whose system: the log read is that one's (app: the
 # app's files/ikernel.log, which has the swaps when files/ikernel.args says `--log` and
 # `frames`, as after boot-wait.sh).
@@ -19,6 +20,16 @@ repeats=${2:-4}
 if [[ ! "$repeats" =~ ^[1-9][0-9]*$ || ( "$mode" = ends && $# -ge 2 ) ]]; then
   echo "drag.sh: repeats must be a positive integer and apply to home, settings, or flick" >&2
   exit 2
+fi
+if [ "$mode" = settings ]; then
+  settings_icon=${IDROID_SETTINGS_ICON:-0.615 0.69}
+  read -r settings_x settings_y extra <<< "$settings_icon"
+  normalized='^(0([.][0-9]+)?|1([.]0+)?)$'
+  if [[ ! "$settings_x" =~ $normalized || ! "$settings_y" =~ $normalized ||
+        -n "$extra" || "$settings_icon" == *$'\n'* ]]; then
+    echo "drag.sh: IDROID_SETTINGS_ICON must contain two coordinates between 0 and 1" >&2
+    exit 2
+  fi
 fi
 gpu_target
 P=$REPO/scripts/panel.sh
@@ -42,7 +53,7 @@ bash "$P" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2 key home sleep 1.5 >
 left="input swipe $(x 900) $(y 1328) $(x 300) $(y 1328)"
 right="input swipe $(x 300) $(y 1328) $(x 900) $(y 1328)"
 if [ "$mode" = settings ]; then
-  bash "$P" tap 0.615 0.69 sleep 3 > /dev/null 2>&1
+  bash "$P" tap "$settings_x" "$settings_y" sleep 3 > /dev/null || exit 1
   SW="for i in \$(seq $repeats); do input swipe $(x 610) $(y 1900) $(x 610) $(y 800) 500; input swipe $(x 610) $(y 800) $(x 610) $(y 1900) 500; done"
 elif [ "$mode" = flick ]; then
   SW="for i in \$(seq $repeats); do $left 100; sleep 0.35; $right 100; sleep 0.35; done"

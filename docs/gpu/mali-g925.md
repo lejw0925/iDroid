@@ -358,6 +358,69 @@ The three runs measured 113.3, 113.7, and 113.1 FPS. Android crash logs were
 empty and the before and after GPU thermal samples had status 0. The
 diagnostic app was removed by reinstalling the verified bitmap APK.
 
+### Guest swap through Android presentation on Vivo
+
+Two short runs on an instrumented version 281 traced sustained Home Screen
+swipes and Settings scrolling. The APK kept the version 281 assets and
+replaced ikernel, the GPU host, and the panel JNI library for diagnostics.
+The Settings icon was at guest coordinates `0.615 0.47`. A screenshot
+confirmed the run had opened the Settings app. The two runs presented
+113.1 and 111.7 FPS over 17.1 seconds each. The Android crash buffers were
+empty, and the GPU thermal status remained 0 in the before and after samples.
+
+The guest process ID and swap ID linked each swap to its host present request.
+The control-ring sequence identified the copy acknowledgement. An image was
+associated with the request only when its Android queue timestamp was the
+only one between that request and the next, and the copy acknowledgement
+arrived before the image was sent to the panel. The display-link sequence
+then linked the image to the app's transaction. The transaction's present
+fence had to match the SurfaceFlinger presentation timestamp within 0.25 ms.
+The analysis excluded the first and last second and discarded ambiguous or
+incomplete matches. The image timestamp association is a time bracket and
+has no Vulkan producer-side frame ID.
+
+| Workload | Refresh slots skipped | Intervals in trimmed trace | Usable matches | App submitted after first missed slot | Guest shared-event wait median | Host request to image timestamp median | Image timestamp to app submit median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Home Screen | One | 65 | 62 | 0 | 8.28 ms | 0.94 ms | 0.27 ms |
+| Home Screen | Two or more | 15 | 15 | 9 | 20.46 ms | 0.69 ms | 0.21 ms |
+| Settings | One | 88 | 82 | 0 | 10.59 ms | 1.00 ms | 0.39 ms |
+| Settings | Two or more | 7 | 7 | 4 | 15.22 ms | 0.73 ms | 0.23 ms |
+
+For all 13 late submissions, the guest had already dequeued the swap before
+the first missed slot. The shared-event wait was still active at that slot in
+seven cases. Four crossed the slot between the wait returning and the
+Vulkan image timestamp. Two crossed it between that image timestamp and the
+app submitting the transaction. The shared-event wait includes GPU work and
+the path that reports the event to the caller. These traces do not time the
+event's producer, so the GPU execution and notification delays still need to
+be measured independently.
+
+Three additional captures per workload started with 12 seconds idle on the
+first Home Screen page, the second page, or in Settings. A monotonic kernel
+scheduler trace recorded the CPU time of SpringBoard's main thread during the
+longest gap between guest swap submissions in the first 480 ms after touch.
+These swap gaps and presentation gaps are measured independently within that
+window.
+
+| Starting screen | Longest submitted swap gap across the three runs | SpringBoard main thread CPU time in each run's longest swap gap | Longest presentation gap across the three runs |
+| --- | ---: | ---: | ---: |
+| Home Screen, first page | 13.1–25.5 ms | 7.7–25.3 ms | 33.3–74.9 ms |
+| Home Screen, second page | 24.5–26.7 ms | 13.8–16.6 ms | 41.6–49.9 ms |
+| Settings | 22.9–28.7 ms | 1.7–2.2 ms | 16.7–25.0 ms |
+
+During one 25.5 ms gap on the first Home Screen page, SpringBoard ran for
+25.3 ms. On the second page, the next swap in all three runs also spent
+23.6–25.0 ms waiting for its GPU event. Settings showed a later first
+presentation after input in these captures, followed by shorter
+presentation gaps. The results cover the existing guest layout and firmware,
+with opposite swipe directions on the two Home Screen pages.
+
+The original version 281 APK was reinstalled with its previous logging
+arguments and verified by SHA-256. With the Settings coordinate override in
+`gpu/perf/drag.sh`, the restored build presented 108.5 FPS over 17.0 seconds,
+with a 16.6 ms P95 interval and a 50.0 ms maximum. The Android crash buffer
+was empty for that run.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

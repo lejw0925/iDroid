@@ -68,10 +68,12 @@ In three sustained swipe traces, 166 of 201 intervals that skipped one refresh s
 
 Three further traces recorded actual acquire and present fences from the app. The next frame had already reached the app for all 193 single-slot gaps. It reached the app after the first missed slot for 18 of 34 longer gaps. Where the acquire fence was signaled in the callback, its timestamp matched SurfaceFlinger for all 196 measured gaps. See the [direct fence measurements](gpu/mali-g925.md#direct-acquire-and-latch-measurements-on-vivo).
 
+Version 281 traces linked guest swaps to Vulkan image delivery and Android presentation. In 13 longer gaps the next frame reached the app after the first missed slot. The guest was still waiting for its shared event in seven. The diagnostic runs presented 113.1 FPS on the Home Screen and 111.7 FPS in Settings. Three first-swipe captures per screen found SpringBoard running for 25.3 ms of one 25.5 ms gap between Home Screen swap submissions. See the [GPU pipeline and first-swipe measurements](gpu/mali-g925.md#guest-swap-through-android-presentation-on-vivo).
+
 ## Next experiments
 
-1. Correlate the guest swap sequence with the GPU host's display sequence around the longer gaps. Time each GPU shared-event wait, the host draw and the buffer delivery to explain transactions that reached the app too late.
-2. Compare first-swipe CPU time in SpringBoard across Home Screen layouts and a Settings scroll. Pair each workload with `--log frame-stages` and keep idle duration and thermal conditions comparable.
+1. Match shared events by name and value from the Vulkan producer's submission and completion through the GPU host's display ring to ikernel's wait. Use that split to choose a fix for the longer waits.
+2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing
