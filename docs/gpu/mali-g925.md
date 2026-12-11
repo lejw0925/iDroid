@@ -731,7 +731,7 @@ The explicit clear gives each invocation a disjoint set of 32-bit words in
 the 11,392-byte array. A workgroup barrier with acquire-release semantics
 orders the stores before the original shader runs. This preserves the zero
 values needed by shaders that read unwritten imageblock cells, including
-partial workgroups. The pasted-in SPIR-V was checked with the Vulkan 1.3
+partial workgroups. The experimental SPIR-V was checked with the Vulkan 1.3
 validator and ran in an isolated GPU host. Removing the initializer was a
 timing control specific to this dispatch. Changing the compiler's code
 generation can also affect these timings, so the differences do not assign
