@@ -640,7 +640,7 @@ func installRegistry(root, tree string) error {
 
 func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 	if keepTree != nil {
-		if err := replaceFile(filepath.Join(dir, registryTree), keepTree); err != nil {
+		if err := writeFileAtomic(filepath.Join(dir, registryTree), keepTree); err != nil {
 			return err
 		}
 	}
@@ -648,14 +648,13 @@ func writeRegistry(dir string, dt *dtNode, keepTree []byte) error {
 }
 
 func writeRegistryAndStamp(dir string, v value) error {
-	if err := replaceFile(filepath.Join(dir, registryFile), serializeRegistry(v)); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, registryFile), serializeRegistry(v)); err != nil {
 		return err
 	}
-	return replaceFile(filepath.Join(dir, registryStamp), []byte(registryVersion))
+	return writeFileAtomic(filepath.Join(dir, registryStamp), []byte(registryVersion))
 }
 
-// replaceFile publishes a complete file in place of the previous version.
-func replaceFile(path string, data []byte) error {
+func writeFileAtomic(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err

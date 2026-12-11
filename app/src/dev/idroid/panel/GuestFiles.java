@@ -94,6 +94,7 @@ final class GuestFiles {
 
     // fwprep owns the job cache, which a firmware install replaces.
     private static void daemonJobs(Context c, File root, boolean hasDaemons) {
+        if (!new File(root, "System/Library/xpc/launchd.plist").exists()) return;
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) {
             if (hasDaemons) Log.w(TAG, "no fwprep in this build: cannot register guest daemons");

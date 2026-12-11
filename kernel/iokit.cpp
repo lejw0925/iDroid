@@ -510,25 +510,38 @@ void add_network_stack() {
   g_nodes.push_back(std::move(n));
 }
 
-// Export an empty sensor key table through the service that libSMC matches.
-// Publish it at runtime so that older prepared registries also get the service.
+// The SMC's keys endpoint, which every device has and the firmware's daemons open without
+// checking: libSMC matches "AppleSMC" and treats a failed open as an error of each call, and
+// PerfPowerServices walks the keys by index (SMCGetKeyFromIndex) until the SMC answers that the
+// index is out of range, so without the service it never stops. Nothing here models the SMC's
+// keys: the endpoint has none (its client's selector 2). It hangs below IOResources, in the
+// IOService plane: the device tree's "smc" node is in IODeviceTree's alone.
 void add_smc() {
-  int platform = -1;
+  int parent = -1;
   uint64_t top = 0;
   for (size_t i = 0; i < g_nodes.size(); ++i) {
-    if ((g_nodes[i].planes & 1) && g_nodes[i].cls == kSmcClass) return;
-    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if ((g_nodes[i].planes & 1) && conforms(g_nodes[i], kSmcClass)) return;
+    if (parent < 0 && g_nodes[i].cls == "IOResources") parent = static_cast<int>(i);
     if (g_nodes[i].id > top) top = g_nodes[i].id;
   }
-  if (platform < 0) return;
+  if (parent < 0) return;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
   Node n;
-  n.name = n.cls = kSmcClass;
-  n.chain = {kSmcClass, "IOService", "IORegistryEntry", "OSObject"};
+  n.name = n.cls = "AppleSMCKeysEndpoint";
+  n.chain = {"AppleSMCKeysEndpoint", kSmcClass, "IOService", "IORegistryEntry", "OSObject"};
   n.id = top + 1;
   n.planes = 1;
   n.props.t = Value::kDict;
-  n.parent = platform;
-  g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+  n.props.dict = {{"IOClass", str("AppleSMCKeysEndpoint")},
+                  {"IOProviderClass", str("IOResources")},
+                  {"IOUserClientClass", str("AppleSMCClient")}};
+  n.parent = parent;
+  g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
   g_nodes.push_back(std::move(n));
 }
 
@@ -1945,7 +1958,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         static const uint16_t kRoles[] = {0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140};
         if (idx >= 7) { out.ret = kIOReturnNotFound; return true; }
         memcpy(obytes.data(), &kRoles[idx], 2);
-      } else if (cls == kSmcClass) {
+      } else if (conforms(g_nodes[cn.node], kSmcClass)) {
         // 24B156 clients open and close with selectors 0 and 1, then use
         // selector 2 with matching 80- or 168-byte messages. Operation 8
         // reads a key by index and operation 9 looks up its metadata.
@@ -1953,23 +1966,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // which libSMC reports as -4.
         constexpr size_t kSmcLegacySize = 80, kSmcMessageSize = 168;
         constexpr size_t kSmcOperationOffset = 0x2a, kSmcStatusOffset = 0x28;
-        constexpr uint8_t kSmcReadKeyAtIndex = 8, kSmcReadKeyInfo = 9, kSmcKeyNotFound = 0xb8;
+        constexpr uint8_t kSmcReadKeyAtIndex = 8, kSmcKeyIndexRangeError = 0xb8, kSmcKeyNotFound = 0x84;
         if (async || selector > 2) { out.ret = kIOReturnUnsupported; return true; }
         bool valid_size = inband.empty();
         if (selector == 2)
           valid_size = inband.size() == kSmcLegacySize || inband.size() == kSmcMessageSize;
         if (!scalars.empty() || scalar_out || ool_in || ool_in_size || ool_addr || ool_out ||
-            !valid_size || inband_out != inband.size()) {
+            !valid_size || inband_out < inband.size()) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
         if (selector == 2) {
+          inband_out = inband.size();
+          memcpy(obytes.data(), inband.data(), inband_out);
           const uint8_t operation = inband[kSmcOperationOffset];
-          if (operation != kSmcReadKeyAtIndex && operation != kSmcReadKeyInfo) {
-            out.ret = kIOReturnUnsupported;
-            return true;
-          }
-          obytes[kSmcStatusOffset] = kSmcKeyNotFound;
+          obytes[kSmcStatusOffset] = operation == kSmcReadKeyAtIndex ? kSmcKeyIndexRangeError : kSmcKeyNotFound;
         }
       } else if (conforms(g_nodes[cn.node], gpu::kServiceClass)) {
         std::vector<uint8_t> so;

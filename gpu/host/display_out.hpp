@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <set>
@@ -75,7 +76,7 @@ class DisplayOut {
 
  private:
   // 120 Hz presentation with async release-fence feedback can legitimately keep 5-6 images
-  // in flight at once. Leave one reader slot free to drain the queue when the app falls behind.
+  // in flight at once.
   static constexpr int32_t kImages = 8;
 
   static double now() {
@@ -84,7 +85,12 @@ class DisplayOut {
 
   // The reader's thread: a frame the library presented.
   void image_available() {
-    std::lock_guard<std::mutex> hold(lock_);
+    std::unique_lock<std::mutex> hold(lock_);
+    if (held_.size() == kImages) {
+      // SurfaceFlinger may still be scanning out the oldest image.
+      ++waited_;
+      image_released_.wait(hold, [&] { return held_.size() < kImages; });
+    }
     AImage* image = nullptr;
     int fence = -1;
     const media_status_t r = AImageReader_acquireNextImageAsync(reader_, &image, &fence);
@@ -92,14 +98,12 @@ class DisplayOut {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
     }
-    const bool at_capacity = held_.size() >= kImages - 1;
     AHardwareBuffer* buffer = nullptr;
-    if (at_capacity || link_ < 0 || !showing_ ||
+    if (link_ < 0 || !showing_ ||
         AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
       // Skip this picture. Its acquire fence still guards the GPU's writes to the buffer.
       AImage_deleteAsync(image, fence);
       ++dropped_;
-      if (at_capacity) ++at_capacity_;
       return;
     }
     uint64_t id = 0;
@@ -132,15 +136,16 @@ class DisplayOut {
     if (!since_) since_ = t;
     if (t - since_ >= 1.0) {
       say_("the display: %u frames to the app in %.2f s (%u presents asked, %u released "
-           "including %u with fences, %u dropped including %u at capacity, %zu held)",
-           frames_, t - since_, presented_, released_, fenced_releases_, dropped_, at_capacity_, held_.size());
-      since_ = t, frames_ = presented_ = released_ = fenced_releases_ = dropped_ = at_capacity_ = 0;
+           "including %u with fences, %u dropped, %u waits for release, %zu held)",
+           frames_, t - since_, presented_, released_, fenced_releases_, dropped_, waited_, held_.size());
+      since_ = t, frames_ = presented_ = released_ = fenced_releases_ = dropped_ = waited_ = 0;
     }
   }
 
   void forget_link() {  // lock_ held
     for (auto& [seq, image] : held_) AImage_delete(image);
     held_.clear();
+    image_released_.notify_one();
     sent_.clear();
     showing_ = false;
   }
@@ -184,6 +189,7 @@ class DisplayOut {
             AImage_deleteAsync(it->second, fence);
             fence = -1;
             held_.erase(it);
+            image_released_.notify_one();
             ++released_;
             if (!showing_ && held_.empty()) say_("the display: pending images returned after the layer was removed");
           }
@@ -226,6 +232,7 @@ class DisplayOut {
   ANativeWindow* window_ = nullptr;
 
   std::mutex lock_;  // all below
+  std::condition_variable image_released_;
   int link_ = -1;
   bool showing_ = false;
   std::set<uint64_t> sent_;          // the buffers this link's app knows
@@ -233,5 +240,5 @@ class DisplayOut {
   uint32_t seq_ = 0;
   double since_ = 0;
   uint32_t frames_ = 0, presented_ = 0, released_ = 0, fenced_releases_ = 0;
-  uint32_t dropped_ = 0, at_capacity_ = 0, failures_ = 0;
+  uint32_t dropped_ = 0, waited_ = 0, failures_ = 0;
 };

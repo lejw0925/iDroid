@@ -19,13 +19,14 @@ extern kern_return_t IOConnectCallStructMethod(mach_port_t connection,
                                                size_t input_size, void *output,
                                                size_t *output_size);
 
-static int missing_key(mach_port_t connection, size_t size, uint8_t operation) {
+static int missing_key(mach_port_t connection, size_t size, uint8_t operation,
+                       uint8_t status) {
   uint8_t input[168] = {0}, output[168];
   size_t output_size = size;
   input[0x2a] = operation;
   return IOConnectCallStructMethod(connection, 2, input, size, output,
                                    &output_size) == 0 &&
-         output_size == size && output[0x28] == 0xb8;
+         output_size == size && output[0x28] == status;
 }
 
 static int test_client(mach_port_t service, uint32_t type, size_t size) {
@@ -35,7 +36,7 @@ static int test_client(mach_port_t service, uint32_t type, size_t size) {
   size_t no_output = 0;
   int ok = IOConnectCallStructMethod(connection, 0, NULL, 0, NULL,
                                      &no_output) == 0 &&
-           missing_key(connection, size, 8) && missing_key(connection, size, 9);
+           missing_key(connection, size, 8, 0xb8) && missing_key(connection, size, 9, 0x84);
   no_output = 0;
   if (IOConnectCallStructMethod(connection, 1, NULL, 0, NULL, &no_output))
     ok = 0;
