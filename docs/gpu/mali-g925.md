@@ -125,6 +125,49 @@ The runs presented frames for about 17 seconds each. They started at
 results overlap for both frame rate and CPU time. The phone was returned to
 its default GPU host options.
 
+## Upstream v0.5 integration on 2026-12-12
+
+The Vivo test APK version 281 includes upstream `45d4d35`, the
+Vivo copy-in bitmap, and the regenerated GPU patch series from `32d53ea`.
+The merge includes the Android display buffer-handle retention fix, the
+GPU host's record-bounds check, and the Vulkan path for ordered additive
+R32Float attachment reads. Both patch series passed
+`scripts/test-gpu-patches.sh series`. The R32Float translator test passed.
+
+The local build rebuilt the Android app, ikernel, fwprep, GPU library,
+GPU host, and shader compile helper. The iOS Metal bundle, audio driver,
+camera provider, and daemons came from the signed upstream v0.5 APK.
+Their nine packaged files matched the release byte for byte. The Vivo
+test package uses the phone's vendor Vulkan driver. It booted the
+existing iOS 24B156 volume with wire version 3. [Upstream iDroid v0.5 release](https://github.com/tiann/iDroid/releases/tag/v0.5)
+
+Five Android Home and reentry cycles kept the same SpringBoard and GPU
+host processes. Each cycle recreated the panel layer and presented 90–120
+frames during the following swipe and its settling period. Android's
+crash buffer stayed empty during boot and the five cycles.
+
+Both builds ran `gpu/perf/drag.sh home 110` for 117.4 seconds. The GPU
+reported thermal status 0 before and after both runs. The older build
+started at 43.5 °C and version 281 started at 64.6 °C.
+
+| Build | Presented FPS | P95 interval | Longest interval |
+| --- | ---: | ---: | ---: |
+| 252 with the bitmap | 113.3 | 8.6 ms | 99.8 ms |
+| 281 after upstream v0.5 | 113.4 | 8.7 ms | 83.2 ms |
+
+Both swipe runs had empty Android crash logs. The single run of each
+build and the different starting temperatures leave any performance
+change unresolved.
+
+On the Vivo, triangle and compute readback, IOSurface readback, and all
+three rounds of 1170×2532 three-attachment framebuffer fetch passed.
+All three surface cleanup contexts and all nine stress contexts closed.
+Nine guest regressions passed with and without the GPU host. The five
+host tests passed, as did `go vet ./...` and `go test ./...` for fwprep.
+The full Metal2Vulkan runtime test run reported 268 passing, 2 ignored,
+and the same existing `one_path` failure for the Qualcomm fill check
+and SPIR-V dump diagnostics.
+
 ## GPU tests on the device
 
 The guest's triangle readback and compute checks passed, as did the IOSurface

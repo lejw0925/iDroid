@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-12. The Vivo reconnected and successfully booted the upstream merge build with the existing iOS volume and the device's Vulkan driver.
+Updated 2026-12-12. Vivo test APK 281 booted the existing iOS volume with the device's Vulkan driver after integrating upstream v0.5.
 
 ## Objective
 
@@ -36,10 +36,15 @@ The important milestones on `main` are listed below.
 | `665ed37` | Replaced the fragmented-range fallback with a bounded bitmap. |
 | `a3f7017` | Correlated missed Android presentation slots with buffer readiness on Vivo. |
 | `7adccfe` | Compared Android frame timeline scheduling settings over ten Vivo runs. |
+| `556ebce` | Matched missed refresh slots to direct acquire, latch, and present timing. |
+| `6d12591` | Merged upstream v0.5 at `45d4d35`. |
+| `32d53ea` | Regenerated the merged GPU patch series and kept the Vivo optimizations. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
 ## Last measured state
+
+Version 281 presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. The crash log was empty. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
 
@@ -57,7 +62,7 @@ The texture-span build limits synchronization for single-level buffer-backed 2D 
 
 Coalescing adjacent 4 KiB chunks reduced the volume of scans attributed to the range-count limit by 24% on average in four long Vivo runs. Total comparison volume fell 1.4%. See the [chunk coalescing measurements](gpu/mali-g925.md#coalescing-synchronization-ranges-at-4-kib).
 
-The latest build tracks fragmented ranges with a bounded bitmap. The range-limit count fell to zero in two 117.3-second runs. CPU-to-GPU comparison volume fell 10.0% and copy-in time fell 6.0% against the coalesced baseline. The two bitmap runs presented 113.6 and 113.2 FPS and had empty Android crash logs. See the [bitmap measurements](gpu/mali-g925.md#bitmap-for-fragmented-synchronization-ranges).
+The bitmap build tracks fragmented ranges with a bounded bitmap. The range-limit count fell to zero in two 117.3-second runs. CPU-to-GPU comparison volume fell 10.0% and copy-in time fell 6.0% against the coalesced baseline. The two bitmap runs presented 113.6 and 113.2 FPS and had empty Android crash logs. See the [bitmap measurements](gpu/mali-g925.md#bitmap-for-fragmented-synchronization-ranges).
 
 In three sustained swipe traces, 166 of 201 intervals that skipped one refresh slot had a subsequent displayed buffer ready at least 2 ms before the slot. For intervals that skipped two or more slots, 40 of 43 subsequent buffers became ready after the first missed slot. A ten-run comparison tested longer eligibility windows, a shorter latch margin, and setting only the vsync ID. The longer windows raised buffer-ready-to-present P95 without a repeatable increase in presented FPS. After restoring the bitmap APK with the 30 ms window and 1.8 ms margin, a 117.4-second run measured 113.1 FPS, an 11.1 ms P95 interval, and a longest interval of 91.5 ms. The Android crash buffer was empty. See the [timing traces](gpu/mali-g925.md#missed-presentation-slots-during-sustained-swipes) and [scheduling comparison](gpu/mali-g925.md#frame-timeline-window-and-latch-margin).
 
@@ -88,7 +93,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The latest Vivo test APK is local at `work/vivo/copied-bitmap/candidate.apk` with SHA-256 `39ece83724e49547f7f5d144c299cd391078236af4bf74b9f9461cad129822c5`. The preceding coalesced-range APK at `work/vivo/copied-chunk/candidate.apk` is the rollback image and has SHA-256 `5ba4d27e274f172978263f5ed4893e3fe17ce6982a15e388aa6858702a25c6f6`. Both use the version 252 test signing identity.
+The installed Vivo test APK is local at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. The previous bitmap test APK is at `work/vivo/copied-bitmap/candidate.apk` with SHA-256 `39ece83724e49547f7f5d144c299cd391078236af4bf74b9f9461cad129822c5`. Both carry the same Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
 
 ## GitHub handoff checklist
 
