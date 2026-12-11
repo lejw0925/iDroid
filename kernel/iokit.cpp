@@ -5,6 +5,7 @@
 
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <ctime>
 #include <fcntl.h>
 #include <unistd.h>
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "battery.h"
+#include "commpage.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "iosurface.h"
@@ -86,6 +88,34 @@ struct Value {
       if (kv.first == key) return &kv.second;
     return nullptr;
   }
+
+  // IOKit's serializer marks a floating-point CFNumber by its size, 63 bits for a double and
+  // 31 for a float, and sends its bits as they are (Flutter gives an IOSurface's width and
+  // height as doubles).
+  bool is_float() const { return bits == 63 || bits == 31; }
+
+  // The number's value as a double.
+  double real() const {
+    if (bits == 63) {
+      double d;
+      memcpy(&d, &num, 8);
+      return d;
+    }
+    if (bits == 31) {
+      float f;
+      memcpy(&f, &num, 4);
+      return f;
+    }
+    return static_cast<double>(static_cast<int64_t>(num));
+  }
+
+  // The number as an integer: a floating-point one truncated toward zero, and one out of range
+  // (or NaN) the largest, which no size or count is.
+  uint64_t integer() const {
+    if (!is_float()) return num;
+    double d = real();
+    return d > -9.2e18 && d < 9.2e18 ? static_cast<uint64_t>(static_cast<int64_t>(d)) : UINT64_MAX;
+  }
 };
 
 bool equal(const Value& a, const Value& b) {
@@ -104,7 +134,7 @@ bool equal(const Value& a, const Value& b) {
     return bytes(a, &x) && bytes(b, &y) && x == y;
   }
   switch (a.t) {
-    case Value::kNumber: return a.num == b.num;
+    case Value::kNumber: return a.is_float() || b.is_float() ? a.real() == b.real() : a.num == b.num;
     case Value::kBool: return a.b == b.b;
     case Value::kString: case Value::kData: return a.s == b.s;
     case Value::kArray: case Value::kSet:
@@ -550,6 +580,22 @@ void add_smc() {
   g_nodes.push_back(std::move(n));
 }
 
+// The disk's size is the phone's storage, where the files are: statfs answers that storage's
+// free space, and Settings takes the used space as the disk's size less that. The registry
+// is made ahead of time, maybe on another machine, so its size (128 GB) is replaced here.
+void size_disk() {
+  char hp[path::kMax];
+  path::resolve("/private/var", true, hp);
+  struct statfs hs{};
+  statfs(hp, &hs);
+  const uint64_t size = static_cast<uint64_t>(hs.f_blocks) * hs.f_bsize;
+  for (auto& n : g_nodes) {
+    if (n.cls != "IOMedia") continue;
+    for (auto& kv : n.props.dict)
+      if (kv.first == "Size") kv.second.num = size;
+  }
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -572,6 +618,7 @@ void load() {
   Value root;
   if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
   add_node(root, -1);
+  size_disk();
   add_accelerator();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
@@ -1243,13 +1290,6 @@ HidService* hid_service_for(uint32_t page, uint32_t usage) {
   return nullptr;
 }
 
-uint64_t mach_time_now() {
-  uint64_t t, off;
-  asm volatile("isb; mrs %0, cntvct_el0" : "=r"(t));
-  memcpy(&off, reinterpret_cast<void*>(vm::kCommpage + 0x88), 8);
-  return t + off;
-}
-
 uint64_t now_ns() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1261,13 +1301,12 @@ uint64_t now_ns() {
 // given last to the same queue, which it becomes: a queue's times do not go back, while
 // each sensor's are its own. Lock held.
 uint64_t mach_time_of(uint64_t& floor, uint64_t host_ns) {
-  uint64_t at = mach_time_now();
+  uint64_t at = commpage::absolute_time();
   if (host_ns) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
-    uint64_t rate;
-    asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+    constexpr uint64_t rate = commpage::kFrequency;
     // An app that was held up hands on what it has late: a quarter of a second is believed.
     if (host_ns <= now_ns && now_ns - host_ns < 250000000ull) at -= (now_ns - host_ns) * rate / 1000000000ull;
   }
@@ -1281,8 +1320,7 @@ uint64_t mach_time_of(uint64_t& floor, uint64_t host_ns) {
 // millisecond of the one before, and the longest gap. Lock held.
 void touches_note(uint64_t arrived, uint64_t stamped) {
   static uint64_t since = 0, moves = 0, last[2], close[2], longest[2];
-  uint64_t rate;
-  asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+  constexpr uint64_t rate = commpage::kFrequency;
   const uint64_t at[2] = {arrived, stamped};
   if (moves && arrived - last[0] > rate / 4) moves = 0;  // another touch: its first sample has no gap
   if (!moves) since = arrived, close[0] = close[1] = longest[0] = longest[1] = 0;
@@ -1397,7 +1435,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   } __attribute__((packed));
   Element q[6] = {};
   HidEventHeader head{};
-  const uint64_t arrived = mach_time_now();
+  const uint64_t arrived = commpage::absolute_time();
   head.timestamp = mach_time_of(d.input_time, time_ns);
   if (phase == 1 && log_on(Log::kFrames)) touches_note(arrived, head.timestamp);
   head.sender = g_nodes[d.node].id;
@@ -1669,8 +1707,8 @@ void motion_properties(int node, const Request& rq) {
   if (!interval || interval->t != Value::kNumber) return;
   const MotionSensor* m = motion_sensor_of(node);
   if (!m) return;
-  ILOG(kMissing, "motion sensor %d: every %llu us", m->sensor, (unsigned long long)interval->num);
-  hostlink::sensor_interval(m->sensor, static_cast<uint32_t>(interval->num));
+  ILOG(kMissing, "motion sensor %d: every %llu us", m->sensor, (unsigned long long)interval->integer());
+  hostlink::sensor_interval(m->sensor, static_cast<uint32_t>(interval->integer()));
 }
 
 void input_from_host(const hostlink::Input& in) {
@@ -1726,7 +1764,7 @@ bool accepting(const std::string& cls) {
 // The layout properties of an IOSurface creation dictionary.
 uint64_t num_of(const Value& d, const char* key) {
   const Value* v = d.get(key);
-  return v && v->t == Value::kNumber ? v->num : 0;
+  return v && v->t == Value::kNumber ? v->integer() : 0;
 }
 
 bool surface_props(const std::string& ser, iosurface::Props* p) {

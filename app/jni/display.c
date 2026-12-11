@@ -62,6 +62,7 @@ static int g_on_screen;                       // a frame of this client's is the
 static uint32_t g_on_screen_seq;
 static int g_on_screen_accepts_fence;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
+static int g_size_changed;                     // the frames' size is not the one last told
 static struct Buffer g_buffers[kBuffers];
 static int g_started;
 static float g_rate;      // the pictures a second the layer gets at most (0: not said)
@@ -129,8 +130,7 @@ static void set_timeline(ASurfaceTransaction* t) {
   }
   if (!g_timeline_count) return;
 
-  // Leave a little time for SurfaceFlinger to latch, and cap how far ahead we ask it to wait.
-  const int64_t latch_margin = 1800000;   // ns
+  const int64_t latch_margin = 1800000;
   const int64_t present_limit = 30000000;
   const int64_t present_margin = 1000000;
   struct timespec now;
@@ -150,22 +150,43 @@ static void set_timeline(ASurfaceTransaction* t) {
   }
 }
 
-// The layer's frame rate goes with the next transaction where it changed (g_lock held). The
-// call is Android 11's, looked up: this library loads from 10.
+// The layer's frame rate goes with the next transaction where it changed (g_lock held).
+// Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
+// iOS's rate (e.g. 120 Hz) even when the picture stands still; fall back to Android 11's call.
+// The app's DisplayLink, told when the pictures' size changes (the panel lays out by it, and
+// under hardware rendering its frames never reach the view's bitmap to say it themselves).
+static JavaVM* g_vm;
+static jclass g_display_link;
+static jmethodID g_on_frame_size;
+
 static void set_rate(ASurfaceTransaction* t) {
-  static void (*set)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t);
+  static void (*set_strategy)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t);
+  static void (*set_compat)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t);
   static int looked;
   if (!looked) {
     looked = 1;
-    set = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t))dlsym(RTLD_DEFAULT,
-                                                                                 "ASurfaceTransaction_setFrameRate");
+    set_strategy = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t))
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
+    set_compat = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t))
+        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRate");
   }
-  if (!set || !g_layer || g_rate == g_rate_set) return;
-  set(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
-  g_rate_set = g_rate;
+  if (!g_layer || g_rate == g_rate_set) return;
+  if (set_strategy) {
+    set_strategy(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
+                 1 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS */);
+    g_rate_set = g_rate;
+  } else if (set_compat) {
+    set_compat(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+    g_rate_set = g_rate;
+  }
 }
 
-static void send_released(int fd, uint32_t seq, int fence) {
+static void send_released(int fd, uint32_t seq) {
+  struct DisplayPacket p = {kDisplayReleased, seq, 0, 0, 0};
+  send(fd, &p, sizeof p, MSG_NOSIGNAL);
+}
+
+static void send_released_with_fence(int fd, uint32_t seq, int fence) {
   struct DisplayPacket p = {kDisplayReleased, seq, 0, 0, 0};
   display_send_packet(fd, &p, fence);
 }
@@ -176,7 +197,7 @@ static void send_showing(void) {  // g_lock held
   send(g_client, &p, sizeof p, MSG_NOSIGNAL);
 }
 
-// A transaction's end: the frame it replaced or removed is off the screen once its release fence
+// A transaction's end: the frame it replaced is off the screen once its release fence
 // signals. The context is the frame replaced.
 struct Shown {
   uint32_t generation;
@@ -200,7 +221,7 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   }
   pthread_mutex_lock(&g_lock);
   if (released && shown->generation == g_generation && g_client >= 0)
-    send_released(g_client, shown->replaced_seq, fence);
+    send_released_with_fence(g_client, shown->replaced_seq, fence);
   if (fence >= 0) close(fence);
   layer_drop(shown->layer);
   pthread_mutex_unlock(&g_lock);
@@ -225,9 +246,13 @@ static void set_shown(ASurfaceTransaction* t) {
 }
 
 // Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it.
-static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq, int accepts_fence) {
+static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
+                  int accepts_fence) {
   if (!g_layer) {
-    if (buffer && g_client >= 0) send_released(g_client, seq, accepts_fence ? fence : -1);
+    if (buffer && g_client >= 0) {
+      if (accepts_fence) send_released_with_fence(g_client, seq, fence);
+      else send_released(g_client, seq);
+    }
     if (fence >= 0) close(fence);
     return;
   }
@@ -238,7 +263,6 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     set_timeline(t);
     if (first_buffer)
       ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-    // setPanel updates the destination when the view moves or resizes.
     if (g_width > 0 && g_height > 0 && (first_buffer || width != g_frame_width || height != g_frame_height)) {
       ARect source = {0, 0, (int32_t)width, (int32_t)height};
       ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
@@ -248,6 +272,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     g_on_screen = 1;
     g_on_screen_seq = seq;
     g_on_screen_accepts_fence = accepts_fence;
+    if (width != g_frame_width || height != g_frame_height) g_size_changed = 1;
     g_frame_width = width, g_frame_height = height;
   }
   if (first_buffer || !buffer) {
@@ -266,6 +291,20 @@ static void forget_buffers(void) {
   }
 }
 
+// The app's end of a size change: DisplayLink.onFrameSize, on a thread of its own (this one
+// may not be the main one, and the panel's layout is the main one's business).
+static void tell_frame_size(void) {
+  JNIEnv* env = NULL;
+  if (!g_vm || !g_display_link || !g_on_frame_size) return;
+  if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK) return;
+    (*env)->CallStaticVoidMethod(env, g_display_link, g_on_frame_size);
+    (*g_vm)->DetachCurrentThread(g_vm);
+    return;
+  }
+  (*env)->CallStaticVoidMethod(env, g_display_link, g_on_frame_size);
+}
+
 static void serve(int fd) {
   pthread_mutex_lock(&g_lock);
   g_client = fd;
@@ -276,8 +315,26 @@ static void serve(int fd) {
   LOGI("display link: the host is here");
   for (;;) {
     struct DisplayPacket p;
-    int fence;
-    if (!display_recv_packet(fd, &p, &fence)) break;
+    char control[CMSG_SPACE(sizeof(int) * 4)];
+    struct iovec iov = {&p, sizeof p};
+    struct msghdr msg = {0};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof control;
+    ssize_t n = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+    if (n < 0 && errno == EINTR) continue;
+    if (n != (ssize_t)sizeof p) break;
+    int fence = -1;
+    for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+      if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+      int count = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+      for (int i = 0; i < count; ++i) {
+        int got;
+        memcpy(&got, CMSG_DATA(c) + i * sizeof(int), sizeof got);
+        if (fence < 0) fence = got; else close(got);
+      }
+    }
     uint64_t id = (uint64_t)p.b << 32 | p.a;
     if (p.magic == kDisplayBuffer) {
       if (fence >= 0) close(fence);
@@ -299,14 +356,19 @@ static void serve(int fd) {
       struct Buffer* b = NULL;
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
+      int resized = 0;
       if (b) {
         ++g_frames;
         apply(b->buffer, b->width, b->height, fence, p.c, accepts_fence);
+        resized = g_size_changed;
+        g_size_changed = 0;
       } else {
-        send_released(fd, p.c, accepts_fence ? fence : -1);
+        if (accepts_fence) send_released_with_fence(fd, p.c, fence);
+        else send_released(fd, p.c);
         if (fence >= 0) close(fence);
       }
       pthread_mutex_unlock(&g_lock);
+      if (resized) tell_frame_size();
     } else {
       if (fence >= 0) close(fence);
       break;
@@ -316,6 +378,10 @@ static void serve(int fd) {
   g_client = -1;
   ++g_generation;
   g_on_screen = 0;
+  // The size stays: it is the guest's panel, which a new host draws the same, and a panel laid
+  // out while no frame is coming (the app coming back to the front) reads it. The next frame is
+  // news either way.
+  g_size_changed = 1;
   forget_buffers();
   apply(NULL, 0, 0, -1, 0, 0);  // the layer hides: what is under it shows
   pthread_mutex_unlock(&g_lock);
@@ -350,7 +416,12 @@ static void* listen_main(void* arg) {
 
 // The surface the layer lies on (null: none), from the panel's view.
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env, jclass cls, jobject surface) {
-  (void)cls;
+  if (g_vm == NULL) (*env)->GetJavaVM(env, &g_vm);
+  if (g_display_link == NULL) g_display_link = (jclass)(*env)->NewGlobalRef(env, cls);
+  if (g_on_frame_size == NULL) {
+    g_on_frame_size = (*env)->GetStaticMethodID(env, cls, "onFrameSize", "()V");
+    if (g_on_frame_size == NULL) (*env)->ExceptionClear(env);  // no such method: the panel stays as it is
+  }
   pthread_mutex_lock(&g_lock);
   if (g_layer) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
@@ -451,4 +522,16 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
+}
+
+// The size of the picture the host's frames carry, as the last one said it, in one read: width
+// in the high half, height in the low, and 0 where none has come. Under hardware rendering no
+// frame reaches PanelView's bitmap, so this is what its layout reads the panel's shape from.
+JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameSizeNative(JNIEnv* env, jclass cls) {
+  (void)env;
+  (void)cls;
+  pthread_mutex_lock(&g_lock);
+  jlong size = (jlong)g_frame_width << 32 | (jlong)g_frame_height;
+  pthread_mutex_unlock(&g_lock);
+  return size;
 }

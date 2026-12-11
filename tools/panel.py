@@ -52,8 +52,7 @@ def read_message(s):
         magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
     if magic == POWER:
         return "power", bool(a)
-    if magic != FRAME:
-        raise ValueError(f"unexpected panel message {magic:#x}")
+    assert magic == FRAME, hex(magic)
     return "frame", (a, b, c, recv_exact(s, a * b * 4))
 
 
@@ -64,6 +63,7 @@ class Frames(threading.Thread):
         super().__init__(daemon=True)
         self.sock, self.cond = sock, threading.Condition()
         self.last, self.count, self.at, self.keep, self.on = None, 0, 0.0, None, None
+        self.closed = False
         self.failure = None
 
     def run(self):
@@ -81,27 +81,28 @@ class Frames(threading.Thread):
         except (EOFError, OSError, ValueError) as error:
             with self.cond:
                 self.failure = error
+        finally:
+            with self.cond:
+                self.closed = True
                 self.cond.notify_all()
 
     def wait_for_power(self, awake=False):
         with self.cond:
-            def ready():
-                return self.on is True if awake else self.on is not None
-
-            if not self.cond.wait_for(lambda: ready() or self.failure, 5):
+            ready = lambda: self.on is True if awake else self.on is not None
+            if not self.cond.wait_for(lambda: ready() or self.closed or self.failure, 5):
                 raise TimeoutError("panel did not wake" if awake else "panel sent no power state")
             if not ready():
-                raise self.failure
+                raise self.failure or EOFError("panel link closed")
             return self.on
 
     def settled(self, quiet):
         """The newest frame once none has arrived for `quiet` seconds, or after twice that
         if the screen keeps animating."""
         with self.cond:
-            if not self.cond.wait_for(lambda: self.last is not None or self.failure, 30):
+            if not self.cond.wait_for(lambda: self.last is not None or self.closed or self.failure, 30):
                 raise TimeoutError("panel sent no frame")
             if self.last is None:
-                raise self.failure
+                raise self.failure or EOFError("panel link closed")
             end = time.time() + 2 * quiet
             while not self.failure and time.time() - self.at < quiet and time.time() < end:
                 self.cond.wait(min(quiet - (time.time() - self.at), end - time.time()) + 0.01)
@@ -183,7 +184,10 @@ def main(argv):
     while i < len(argv):
         cmd = argv[i]
         if cmd == "shot":
-            w, h, seq, px = frames.settled(1.5 if acted else 0.3)
+            try:
+                w, h, seq, px = frames.settled(1.5 if acted else 0.3)
+            except EOFError as e:
+                sys.exit(e)
             write_png(argv[i + 1], w, h, px)
             print(f"{argv[i + 1]}: frame {seq}, {w}x{h} ({frames.count} received), panel {'on' if frames.on else 'off'}")
             i += 2
@@ -270,7 +274,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    try:
-        main(sys.argv[1:])
-    except (EOFError, OSError, ValueError) as error:
-        sys.exit(str(error))
+    main(sys.argv[1:])

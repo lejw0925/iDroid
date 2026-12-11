@@ -14,7 +14,7 @@ import (
 
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
-// launchd.plist.orig on the next `fwprep job` or `fwprep data`.
+// launchd.plist.orig on the next fwprep job or fwprep data.
 const launchdPruneVersion = "p1-2-v8\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
@@ -47,6 +47,12 @@ var launchdDisabledLabels = []string{
 	"com.apple.nanotimekitcompaniond",
 	"com.apple.watchpresenced",
 	"com.apple.visioncompaniond",
+
+	// Hearing accessibility (Live Listen, hearing modes of AirPods and hearing devices): heard
+	// talks to audioaccessoryd's com.apple.HearingModeService (cloudpaird, pruned below, which
+	// without Bluetooth spins itself), reconnecting without pause while it is missing, and holds
+	// launchd and itself busy and the interface stalled.
+	"com.apple.accessibility.heard",
 
 	// Hardware / firmware / accessory / UWB / NFC / camera ISP updaters absent on Android.
 	"com.apple.iomfb_bics_daemon",
@@ -81,7 +87,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.OTACrashCopier",
 	"com.apple.mobile.softwareupdated",
 	"com.apple.DumpBasebandCrash",
-	"com.apple.mobile.lockdown",
 	"com.apple.terminusd",
 
 	// Pure telemetry, analytics, and diagnostic uploaders.
@@ -262,11 +267,15 @@ var launchdDisabledLabels = []string{
 //	for as long as iOS runs.
 //	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
 //	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
-//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). It keeps its eager RunAtLoad: see
+//	launchdEagerLabels.
 //	com.apple.locationd: CoreMotion's daemon. It serves apps' device motion (from the
 //	device motion HID service) and tells backboardd's orientation manager which way up the
 //	phone is held (from the device orientation one): without it the screen never turns with
 //	the phone and the Level does not move.
+//	com.apple.mobile.lockdown: lockdownd keeps the device's name (DeviceName in its
+//	data_ark.plist); Settings' About > Name sets it over /var/run/lockdown.sock, the local
+//	socket launchd makes for it, and without it a new name is not kept.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -275,6 +284,7 @@ var launchdReenabledLabels = []string{
 	"com.apple.assistantd",
 	"com.apple.chronod",
 	"com.apple.locationd",
+	"com.apple.mobile.lockdown",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -284,6 +294,21 @@ var launchdReenabledLabels = []string{
 // costs some boot time where PosterBoard starts them. The auto-removable proxy apps stay aside
 // (data.go).
 var launchdDisabledAppExtensions = []string{}
+
+// Daemons that keep their eager RunAtLoad through the prune. A client that asks for a Mach
+// service launchd only starts on demand gets an answer only if launchd can start it then;
+// the ones here are asked for before anything else is running that could.
+//
+//	com.apple.chronod: CHSIntentReference, which every Control widget builds while SpringBoard
+//	asks for its first entry (WidgetKit/ControlAction.swift:58). With chronod on demand, the
+//	initializer returns nil with no error to carry - "Can't create CHSIntentReference from
+//	StartTimerControlIntent: nilError" - and the widget traps at the same pc as the others:
+//	CalculatorWidget, BarcodeScannerWidgetExtension, WorldClockWidget and
+//	LauncherControlExtension, three rounds of four, and the Home Screen never gets an entry
+//	(issue #342, a Xiaomi 15 and a Galaxy S23 Ultra with the same twelve traps).
+var launchdEagerLabels = map[string]bool{
+	"com.apple.chronod": true,
+}
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
@@ -337,10 +362,6 @@ var launchdCoreKeepLabels = map[string]bool{
 // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
 // keeping their MachServices intact so they still launch on demand.
 func pruneLaunchdCache(root string) error {
-	return pruneLaunchdCacheWithJobs(root, true)
-}
-
-func pruneLaunchdCacheWithJobs(root string, registerJobs bool) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -358,7 +379,12 @@ func pruneLaunchdCacheWithJobs(root string, registerJobs bool) error {
 		if err != nil {
 			return fmt.Errorf("read launchd.plist: %w", err)
 		}
-		if err := writeFileAtomic(origPath, origBytes); err != nil {
+		tmp := origPath + ".tmp"
+		if err := os.WriteFile(tmp, origBytes, 0o644); err != nil {
+			return fmt.Errorf("backup launchd.plist: %w", err)
+		}
+		if err := os.Rename(tmp, origPath); err != nil {
+			os.Remove(tmp)
 			return fmt.Errorf("commit launchd.plist.orig: %w", err)
 		}
 	} else {
@@ -374,35 +400,12 @@ func pruneLaunchdCacheWithJobs(root string, registerJobs bool) error {
 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
 	}
 
-	// Keep jobs added to an installed root since the firmware cache was saved.
-	// Existing firmware jobs get the current policy from their original definitions.
-	originalJobs, _ := doc["LaunchDaemons"].(map[string]any)
-	localJobs := map[string]any{}
-	if originalJobs != nil {
-		current, err := os.ReadFile(cachePath)
-		if err != nil {
-			return fmt.Errorf("read installed launchd.plist: %w", err)
-		}
-		var installed map[string]any
-		if _, err := plist.Unmarshal(current, &installed); err != nil {
-			return fmt.Errorf("unmarshal installed launchd.plist: %w", err)
-		}
-		jobs, _ := installed["LaunchDaemons"].(map[string]any)
-		for key, job := range jobs {
-			if _, exists := originalJobs[key]; !exists {
-				localJobs[key] = job
-			}
-		}
-	}
 	watch := isWatch(root)
 	pruneLaunchdDocFor(doc, watch)
-	for key, job := range localJobs {
-		originalJobs[key] = job
-	}
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
-	// without them, whatever happens after this.
-	if registerJobs && originalJobs != nil && !watch {
-		ownJobs(root, originalJobs)
+	// without them, whatever happens after this. (They are built for the phone's system.)
+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
+		ownJobs(root, lds)
 	}
 
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
@@ -480,7 +483,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 				continue
 			}
 			label, _ := job["Label"].(string)
-			if launchdCoreKeepLabels[label] || (watch && watchKeepLabels[label]) {
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
 				continue
 			}
 			if disabled[label] {
@@ -584,7 +587,6 @@ func ownJobs(root string, lds map[string]any) bool {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
-	policyOnly := fl.Bool("policy-only", false, "update the firmware job policy without registering iDroid daemons")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -596,14 +598,11 @@ func jobCmd(args []string) error {
 	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
 		return err
 	}
-	if err := pruneLaunchdCacheWithJobs(*root, !*policyOnly); err != nil {
+	if err := pruneLaunchdCache(*root); err != nil {
 		return err
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {
 		return err
-	}
-	if *policyOnly {
-		return nil
 	}
 	return ensureOwnJobs(*root)
 }
