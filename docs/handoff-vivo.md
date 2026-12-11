@@ -76,9 +76,11 @@ Per-pass timing associated every wait of at least 12 ms with its Vulkan producer
 
 On the restored APK, the existing `metalblur` timing test measured a 12.7 ms median for 32×32 workgroups in both runs, and 9.2 ms and 3.9 ms for 16×16. These runs used same-format textures and did not validate the pixels. The separate triangle and compute readback test passed. See the [workgroup measurements](gpu/mali-g925.md#vulkan-pass-timings-during-blur).
 
+The `metalblurcheck` guest test reproduces a traced boot dispatch with distinct input and output formats and compares every output mip. The 20×20 group with a 32×32 imageblock matched itself on the Vivo. Every smaller group or imageblock tested changed pixels. Preserve the guest dispatch dimensions while optimizing how the runtime translates and schedules it. See the [pixel comparison](gpu/mali-g925.md#pixel-comparison-at-the-compositors-dispatch-dimensions).
+
 ## Next experiments
 
-1. Reproduce the blur input copy with an original Metal test using the measured working sizes and texture formats. Check whether its shader can change workgroup dimensions without observing its partition. Compare copy variants at the regular GPU floor and verify the pixels at the edges and at each mip level.
+1. Measure the translated imageblock's shared-memory operations and optimize the lowering while preserving the guest's workgroup and imageblock dimensions. Run the pixel comparison and then compare live compositor timings at the regular GPU floor.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

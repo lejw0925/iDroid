@@ -557,6 +557,41 @@ This timing test completed without comparing pixels. The separate
 `metaltri` regression reported zero incorrect pixels or compute output
 words on the restored build.
 
+#### Pixel comparison at the compositor's dispatch dimensions
+
+The `metalblurcheck` guest test supplies a patterned RGBA16Float source,
+a BGRA8Unorm destination with eight mip levels, and uniforms reconstructed
+from the rounded values in a boot trace. It uses the installed QuartzCore
+library. It initializes the output
+to a sentinel, compares every pixel of each mip with the 20×20 group and
+32×32 imageblock reference, and fails if the reference writes nothing or
+if any pixel differs. For the 558×224 to 566×232 boot workload, a second
+reference dispatch matched every pixel. Two mip levels changed from the
+sentinel.
+
+Build with `scripts/build-guest.sh`. For this dispatch size, pass the
+eight 32-bit uniform words from buffer index 0 of a local `--trace-draws`
+capture. Use their hexadecimal bit patterns, including for float values.
+
+```sh
+BUNDLE=keep IDROID_TARGET=app scripts/test-gpu.sh /usr/local/bin/metalblurcheck \
+  558 224 566 232 8 20 32 "$word0" "$word1" "$word2" "$word3" \
+  "$word4" "$word5" "$word6" "$word7"
+```
+
+| Workgroup | Imageblock | Mip 4 mismatches | Mip 5 mismatches |
+| --- | --- | ---: | ---: |
+| 20×20 | 32×32 | 0 | 0 |
+| 16×16 | 32×32 | 56 | 28 |
+| 10×10 | 32×32 | 224 | 77 |
+| 20×20 | 16×16 | 338 | 0 |
+| 8×8 | 8×8 | 423 | 99 |
+
+This comparison rules out substituting those smaller sizes in the renderer.
+The pixel test uses a deterministic input and a reference on the same
+driver. It can check changes to Vulkan translation at fixed Metal dispatch
+dimensions.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
