@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-11. The Android device is currently unavailable, so the live-device portion of the work is paused. The repository remains the source of truth for code, tests, measurements, and the next steps.
+Updated 2026-12-11. The Vivo reconnected and successfully booted the upstream merge build with the existing iOS volume and the device's Vulkan driver.
 
 ## Objective
 
@@ -25,27 +25,25 @@ The important milestones on `main` are listed below.
 | `68a47d1` | Removed redundant in-pass framebuffer-fetch barriers for the two-subpass Vulkan path while preserving the required single-subpass barrier. |
 | `031dea8` | Fixed IOSurface block cleanup ordering after a guest GPU context exits. |
 | `c30ae79` | Added the opt-in `--log frame-stages` trace for input enqueue, guest swap stages, and host-clock correlation. |
-| `HEAD` | Contains the current handoff and the GPU host diagnostic-lock ordering fix. |
+| `2da0714` | Merged upstream `main`. |
+| `e156431` | Restored reproducible GPU patch application and preserved the shader cache version. |
+| `a89c125` | Preserved local launchd jobs during policy migration and restored `fwprep job -policy-only`. |
 
-The GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local full runtime suite had one pre-existing `one_path::the_product_sources_take_one_path_for_every_device` failure. Reproduce and classify it before calling the suite green.
+The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
 ## Last measured state
 
-The combined Vivo build presented Home Screen swipes for 116.4 seconds at 112.8 FPS. The 95th-percentile interval was 16.6 ms. The longest interval was about 108 ms near the beginning. The device reached 87.2 °C and reported thermal throttling. The Android crash log was empty for that run.
+The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
 
 Three idle-start captures showed that the first slow frame included a 34–54 ms gap between guest submissions and a further 19–20 ms GPU shared-event wait. The host present call returned within 1 ms. Eight temporary CPU utilization-floor comparisons did not remove the early 66 ms presentation gaps. The scheduling experiment restored the default settings after every run.
 
 The remaining performance work should therefore use the stage trace before changing scheduling, Vulkan synchronization, or buffer ownership. A platform hint or CPU floor is not a substitute for a measured fix.
 
-## Next plan after reconnecting a device
+## Next experiments
 
-1. Verify the replacement target with `adb devices -l`, the model, Android version, package name, and display modes. Do not assume it is the same Vivo.
-2. Rebuild `ikernel`, the GPU host, and the APK from the checked-out commit. Run `git diff --check` and keep the worktree clean before installing.
-3. Run the host and guest GPU tests, including `gpu/tests/surface-close.sh` and the concurrent stress script. Run the full local runtime suite and record the known pre-existing failure separately.
-4. Boot the prepared firmware with `--log frames`. Use `gpu/perf/drag.sh home 110` for a sustained presentation measurement.
-5. For a focused cold-start or idle-start capture, add `--log frame-stages` to `files/ikernel.args`, collect Android input and SurfaceFlinger timestamps, then remove the option. Compare guest queue time, shared-event wait, host present return, and actual presentation time.
-6. Only after a reproducible cause is isolated, make one code change. Repeat the same-device A/B test at both cool and throttled temperatures. Check pixels, release fences, surface reuse, crash logs, and frame percentiles.
-7. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
+1. For a focused cold-start or idle-start capture, add `--log frame-stages` to `files/ikernel.args`, collect Android input and SurfaceFlinger timestamps, then remove the option. Compare guest queue time, shared-event wait, host present return, and actual presentation time.
+2. After isolating a reproducible cause, trial one code change. Repeat the same-device A/B test at both cool and throttled temperatures. Check pixels, release fences, surface reuse, crash logs, and frame percentiles.
+3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing
 
@@ -66,7 +64,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The final local APK check produced `build/apk/idroid.apk` with SHA-256 `2317a5f0f976f98000f8b9ca41ada6944bbce1cba36e7394000d163147aed81e` and the expected certificate fingerprint. The host did not have Go, so `scripts/build-apk.sh` reported that fwprep was omitted. Treat this as a signing and packaging smoke test, then use the full CI build for a distributable APK.
+The Vivo test APK is local at `work/vivo/merge-2da0714/vivolab-252.apk` with SHA-256 `58019dcc381a3c951f4ae84f7f5856505acfb7fc69c8f865f746f0a54bdc2809`. It includes a rebuilt fwprep and matches the certificate of the saved rollback APK `vivolab-214.apk` in the same directory. The Vivo test package uses its own signing identity.
 
 ## GitHub handoff checklist
 

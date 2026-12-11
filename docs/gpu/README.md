@@ -7,7 +7,7 @@ drivers). For build instructions, architecture overview, and test commands, see
 
 ## Documents
 
-- [Vivo handoff](../handoff-vivo.md) records the paused-device state, signing secrets, measured limits, and the next test plan.
+- [Vivo handoff](../handoff-vivo.md) records the installed build, signing configuration, measured limits, and the next test plan.
 - [Mali-G925 on the Vivo X200 Pro mini](mali-g925.md) records the Vulkan compatibility
   changes, on-device checks, and presentation timings.
 - [In-place attachment reads (`[[color(n)]]`) on Adreno](in-place-attachment-reads.md) —

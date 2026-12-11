@@ -49,6 +49,35 @@ same build, averaging 112.6 FPS. The 95th-percentile interval was 16.6 ms and
 the longest was 91.3 ms. The thermal HAL reported 54.6 °C at the start and
 91.8 °C with throttling at the end. The Android crash log was empty for the run.
 
+### After the upstream merge on 2026-12-11
+
+The Vivo test package `dev.idroid.panel.vivolab` was updated in place from
+version 214 (`d24e0e9`) to version 252 (`a89c125`) with the same signing
+certificate. The new Android app, ikernel, fwprep and GPU host were rebuilt.
+The test APK reused the signed guest assets and the wire-3 Metal bundle from
+version 214. The prepared iOS volume booted with the vendor Vulkan driver, and
+the launchd policy stamp advanced from v8 to v9.
+
+Both measurements used `gpu/perf/drag.sh home 110` and SurfaceFlinger presentation
+timestamps at 120 Hz. The runs started at different temperatures.
+
+| Build | Duration | Presented FPS | P95 interval | Longest interval | Intervals ≥100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 214 | 117.3 s | 112.6 | 16.5 ms | 133.2 ms | 1 |
+| 252 | 117.1 s | 112.8 | 16.5 ms | 99.9 ms | 0 |
+
+The GPU thermal HAL reported 57.9 °C before the version 214 run and 69.4 °C
+before version 252. Version 252 reached 87.5 °C with GPU thermal status 3, and
+its Android crash log stayed empty. A single comparison establishes a similar
+presentation rate for this workload. It leaves the cause of the longest
+intervals and the work toward sustained 120 FPS open.
+
+On version 252, `scripts/test-gpu.sh` passed triangle and compute readback,
+IOSurface readback in both directions, and the 1170×2532 three-attachment
+framebuffer fetch test with zero incorrect pixels. All three surface cleanup
+contexts and all nine stress contexts closed. Nine guest kernel tests passed
+both with the GPU host and without it.
+
 ## GPU tests on the device
 
 The guest's triangle readback and compute checks passed, as did the IOSurface
