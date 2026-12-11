@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-12. Vivo test APK 281 booted the existing iOS volume with the device's Vulkan driver after integrating upstream v0.5.
+Updated 2026-12-12. Vivo test APK 282 is installed and booted the existing iOS volume with the Mali Vulkan driver and cooperative imageblock initialization.
 
 ## Objective
 
@@ -42,12 +42,15 @@ The important milestones on `main` are listed below.
 | `00a94b2` | Added the `metalblurcheck` guest test for pixel comparisons across output mip levels. |
 | `60114f4` | Linked timed Vulkan submissions to their guest queues and captured the 19×28 Home Screen workload. |
 | `0980ac5` | Added interleaved GPU batch timing to the blur pixel regression. |
+| `9598e4d` | Added cooperative imageblock initialization while keeping shader push-field loads in the entry block. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
 ## Last measured state
 
-Version 281 presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. The crash log was empty. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
+Version 282 presented 115.6 FPS over 117.2 seconds of Home Screen swipes, with an 8.5 ms P95 and a 99.8 ms longest interval. The fresh 281 comparison presented 113.8 FPS over 117.4 seconds. Version 282 kept the same SpringBoard and GPU host PIDs, produced an empty Android crash log, and passed the on-device triangle, compute, IOSurface and framebuffer-fetch readbacks. See the [presentation comparison and regression checks](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
+
+After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
 
@@ -95,7 +98,7 @@ The first translator integration failed the Vivo blur pipeline with `Internal(Ve
 
 ## Next experiments
 
-1. Measure the cooperative clear in the full compositor. Compare Home Screen, Settings, the first swipe after idle, and sustained frame intervals against version 281.
+1. Repeat the sustained Home Screen comparison with the APK order reversed. Compare Settings and the first swipe after idle under the same conditions.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
@@ -118,7 +121,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The installed Vivo test APK is local at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. The previous bitmap test APK is at `work/vivo/copied-bitmap/candidate.apk` with SHA-256 `39ece83724e49547f7f5d144c299cd391078236af4bf74b9f9461cad129822c5`. Both carry the same Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
+The installed Vivo test APK is local at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. Both carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
 
 ## GitHub handoff checklist
 

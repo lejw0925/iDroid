@@ -752,6 +752,36 @@ respectively. Both builds produced identical pixel hashes for all eight
 mips and zero pixel mismatches within each run. The host interpreter also
 verified zero pixels in cells beyond the edge of a partial Metal workgroup.
 
+#### Presentation on the Vivo test APK
+
+Signed version 282 booted the existing prepared iOS volume with the Mali
+Vulkan display. With the usual 338 MHz GPU stack floor, both runs of
+`gpu/perf/drag.sh home` measured the panel layer's actual SurfaceFlinger presents.
+
+| APK | Swipe pairs | Duration | Presented FPS | P95 interval | Longest interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 281 | 20 | 21.4 s | 113.4 | 8.8 ms | 91.5 ms |
+| 282 | 20 | 21.4 s | 113.6 | 8.5 ms | 108.0 ms |
+| 281 | 110 | 117.4 s | 113.8 | 8.5 ms | 99.7 ms |
+| 282 | 110 | 117.2 s | 115.6 | 8.5 ms | 99.8 ms |
+
+In the sustained run, intervals of at least 24 ms fell from 122 of 13,352
+(0.91%) to 12 of 13,556 (0.09%). Each sustained run had two intervals of at
+least 50 ms. There was one measurement per APK and duration. The GPU sensor
+rose from 40.3 to 61.6 °C across the version 281 sustained run and from 47.8
+to 68.3 °C across the two version 282 Home Screen runs. Android reported
+thermal status 0 at each reading. Version 282 also presented 111.0 FPS over
+17.0 seconds of Settings scrolling, with a P95 interval of 16.6 ms and a
+longest interval of 133.1 ms. The Android crash buffer was empty during the
+version 282 boot and all three swipe runs. SpringBoard and the GPU host kept
+their PIDs.
+
+The candidate Android GPU binaries also passed the isolated `metaltri`,
+`metalsurf`, and `metalfetch 1170 2532 80 8 3 0 1 1` checks on this phone
+with zero readback mismatches. Linux checked 1,952 public shader fixture
+cases across 15 profiles. Regenerating the complete shader hash baseline
+still requires macOS with `metal-as`.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
