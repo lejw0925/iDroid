@@ -787,6 +787,24 @@ FPS on 281. Version 282 began that Settings run at 68.5 °C and version 281 at
 FPS result on 282 and the temperature difference leave the Settings effect
 uncertain.
 
+The sustained comparison APKs both had the same local GPU command tracing
+arguments. After trimming one second from each end, 879 of the 982 version
+282 single-slot gaps showed the next presented buffer ready at least 2 ms
+before the first missed slot, with a desired presentation time after that
+slot. In 16 of 18 longer gaps, the next presented buffer became ready after
+the first missed slot. These comparisons use SurfaceFlinger latency history.
+
+One instrumented 282 Settings run also matched the app's present fences to
+the SurfaceFlinger history. It replaced the kernel, GPU host and panel JNI
+library with the earlier tracing builds and kept 282's translator and GPU
+helper. Of 71 gaps spanning two refresh periods in the trimmed window, the
+next displayed transaction was matched and submitted before the first missed
+slot in 69. The 124.9 ms gap occurred 9.5 seconds into scrolling. The guest
+queued consecutive swaps 126.5 ms apart and the second was 89.2 ms after the
+first missed slot. Its shared-event wait was 9.3 ms and the app submitted it
+0.2 ms after the Vulkan image became available. Two other gaps of three
+periods crossed the missed slot while the guest waited for the shared event.
+
 The candidate Android GPU binaries also passed the isolated `metaltri`,
 `metalsurf`, and `metalfetch 1170 2532 80 8 3 0 1 1` checks on this phone
 with zero readback mismatches. Linux checked 1,952 public shader fixture

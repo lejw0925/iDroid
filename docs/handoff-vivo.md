@@ -52,6 +52,8 @@ Version 282 presented 115.6 FPS over 117.2 seconds of Home Screen swipes, with a
 
 Reversing the APK order gave 115.6 FPS on 282 and 113.4 FPS on 281. Intervals of at least 24 ms fell from 147 to 10. Both 282 desktop captures had their longest intervals at the start of the latency history. Settings on 282 ranged from 111.0 to 115.2 FPS across two runs.
 
+An instrumented 282 Settings run matched a 124.9 ms presentation gap to a guest swap queued 89.2 ms after the first missed refresh slot. In the same capture, 69 of 71 single-slot gaps had a matched app transaction submitted before that slot. See the [version 282 frame timing](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -97,6 +99,8 @@ Removing two duplicate barriers from the Vulkan translation of the 19×28 dispat
 The 19×28 replay measured 5.20 ms per dispatch with the driver-provided workgroup initializer and 0.50 ms after removing it. A cooperative clear of the full array followed by a barrier preserved all eight mips and measured 0.64 ms. Two follow-up runs requesting unrolling measured 0.34 ms. These were isolated shader replacements using the installed Metal bundle and prepared firmware. See the [workgroup initialization measurements](gpu/mali-g925.md#threadgroup-memory-initialization-in-the-1928-dispatch).
 
 The first translator integration failed the Vivo blur pipeline with `Internal(Verify)` and was reverted by `e4b4531`. Keeping the push-field loads in the function entry block fixed the refusal. With the corrected translator, three interleaved runs per build lowered the replay's median GPU time from 5.182 to 0.310 ms per dispatch. All eight mip hashes agreed. A fresh version 281 baseline run presented 113.8 FPS during 117.4 seconds of Home Screen swipes, with an 8.5 ms P95, a 99.7 ms longest interval, and an empty Android crash log. See the [translator comparison](gpu/mali-g925.md#threadgroup-memory-initialization-in-the-1928-dispatch).
+
+The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots with a test migration forcing it to true, and another with the local App Intents registry `linkd` also restored, each still logged 12 `CHSIntentReference` failures across four control widgets. The Vivo was restored to the 282 APK and its previous launchd policy after the comparison.
 
 ## Next experiments
 
