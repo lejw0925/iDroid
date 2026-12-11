@@ -56,6 +56,8 @@ An instrumented 282 Settings run matched a 124.9 ms presentation gap to a guest 
 
 The 282 scheduler traces measured 114.8–116.1 FPS in three sustained Settings runs. The longest presentation interval was 41.6 ms. Touches continued through it and Preferences ran for 23.2 ms of the 43 ms between guest submissions. Ten screen-verified short Settings traces peaked at 58.3 ms. The benchmark now locates its longest interval in the capture, which puts the earlier 149.8 ms interval at the start and the separate 124.9 ms interval 9.511 seconds in. See the [Settings touch and scheduler traces](gpu/mali-g925.md#settings-touch-and-scheduler-traces).
 
+Seven screen-verified 282 captures measured first-swipe gaps on both Home Screen pages. The first page reached a 66.6 ms presentation interval with 48.0 ms of SpringBoard main-thread work between guest submissions. On the second page the longest submission gaps spanned 33–40 ms and the following GPU shared-event waits took 12–17 ms. In a separate paced-input trial, unbuffered Android dispatch cut median event-to-guest delay from 7–8 ms to 1 ms. Both unbuffered 240 Hz input runs had 74.9 ms intervals, and the release retains default delivery. See the [first-swipe traces](gpu/mali-g925.md#first-home-screen-swipe-on-version-282) and [touch comparison](gpu/mali-g925.md#android-touch-batching-on-vivo).
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -107,7 +109,7 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 ## Next experiments
 
 1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
-2. Compare the first long interval after idle between the first and second Home Screen pages. Record the active SpringBoard threads, the first guest submission and the GPU wait on the same clock.
+2. Link the second Home Screen page's first 12–17 ms shared-event waits to their Vulkan submissions. Keep pre-touch swaps in the trace so each first presented buffer can be associated with its guest submission.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing

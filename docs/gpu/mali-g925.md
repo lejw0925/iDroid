@@ -864,6 +864,66 @@ measured 111.9 FPS over 16.9 s. The 41.6 ms maximum began 67 ms after the
 first recorded present. SpringBoard and the GPU host kept their PIDs and
 the Android crash buffer was empty.
 
+#### First Home Screen swipe on version 282
+
+Seven swipe captures started on one of the first two Home Screen pages
+after 12 seconds without input. Screenshots confirmed each starting page.
+Each capture used a 500 ms swipe toward the other page. The table counts
+presentation intervals entirely after touch-down and before touch-up.
+The guest table columns measure the longest gap between submissions in
+that window and the shared-event wait for its following swap.
+
+| Starting page | Captures | Longest presented interval per capture | Longest gap between submissions per capture | Shared-event wait for the following swap |
+| --- | ---: | ---: | ---: | ---: |
+| First | 3 | 25.0–66.6 ms | 17–61 ms | 9–12 ms |
+| Second | 4 | 41.6–50.0 ms | 33–40 ms | 12–17 ms |
+
+In the first-page capture with 61 ms between submissions, the SpringBoard
+main thread ran for 48.0 ms, was runnable for 2.3 ms, and was blocked for
+10.7 ms. Sixteen move events were enqueued during the 66.6 ms presentation
+interval in that capture. In another first-page capture, a buffer queued
+14 ms before touch-down was presented 7.1 ms after touch-down. The 66.6 ms
+gap after that presentation therefore began with a buffer queued during
+idle. The first presented timestamp after touch alone cannot identify
+which buffer reflects the gesture. The Android `screencap` utility aborted
+after the seventh swipe. This ended the capture series and the iDroid
+processes continued through that swipe.
+
+#### Android touch batching on Vivo
+
+A test APK kept version 282's native libraries and replaced only
+`classes.dex`. It could call Android's `View.requestUnbufferedDispatch` on
+the panel's first down event. On-device toggling allowed the same guest
+processes to run both modes in alternating order.
+
+Four pairs using Android's `input swipe` gave 1,908–1,933 guest movement
+samples per run with default delivery and 10,735–13,164 with unbuffered
+delivery. A second injector paced the moves, but waiting for input delivery
+to finish stretched some nominal 500 ms swipes above one second. The final
+comparison injected asynchronously and confirmed that all swipes took
+500–505 ms. It used 16 swipes per run and two runs per setting at each input
+rate. Presented FPS and the longest interval count complete intervals
+within touch down and up. Touch delay is the median time from the Android
+event timestamp to guest enqueue.
+
+| Injected input rate | Android delivery | Median touch delay | Presented FPS across runs | Longest interval across runs |
+| --- | --- | ---: | ---: | ---: |
+| 120 Hz | Default | 7 ms | 111.3–112.2 | 66.6 ms |
+| 120 Hz | Unbuffered | 1 ms | 112.6–113.1 | 58.3 ms |
+| 240 Hz | Default | 8 ms | 114.5–115.5 | 50.0 ms |
+| 240 Hz | Unbuffered | 1 ms | 115.3–116.0 | 74.9 ms |
+
+The 240 Hz unbuffered runs both had a 74.9 ms presentation interval.
+Android's default path delivered more guest samples from the same injected
+stream. At 240 Hz the guest received 2,852–2,854 moves with default
+delivery and 1,904 unbuffered. The experiment left default touch delivery
+in the release code. SpringBoard and the GPU host kept their PIDs and
+the Android crash buffer was empty in the final eight comparison runs.
+The original signed APK and its boot arguments were restored and checked.
+`gpu/perf/drag.sh home 20` then presented 113.1 FPS over 21.2 seconds with
+a 16.6 ms P95 and a 99.9 ms maximum at the start of the frame history.
+SpringBoard and the GPU host kept their PIDs and the crash buffer was empty.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
