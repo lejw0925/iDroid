@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 04:06:11 +0800
+Subject: [PATCH] Link dispatched Vulkan work to guest command queues
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform.rs         | 7 +++++--
+ crates/reims-vgpu-vulkan/src/rt_platform/command.rs | 7 +++++--
+ crates/reims-vgpu/src/graphics/decode/cmdbuf.rs     | 9 ++++++++-
+ 3 files changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+index a83f7298190bf72530b215ccd0dee39c4ea9d517..e8013c527181ac471dd3e6e1d4e2f6ffe40e3367 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+@@ -745,15 +745,17 @@ mod tests {
+                 .collect()
+         };
+         let done = lines("cbdone");
++        let commits = lines("cbcommit");
+         assert_eq!(done.len(), 8, "{text}");
++        assert_eq!(commits.len(), done.len(), "{text}");
+         let mut numbers: Vec<u64> = done.iter().map(|f| f[2]).collect();
+         numbers.sort_unstable();
+         assert_eq!(numbers, (1..=8).collect::<Vec<_>>(), "{text}");
+         for f in &done {
+             let [
+                 line,
+-                _id,
+-                _n,
++                id,
++                n,
+                 at,
+                 kernel_start,
+                 kernel_end,
+@@ -764,6 +766,7 @@ mod tests {
+                 panic!("cbdone's 7 values: {text}");
+             };
+             assert!(at > 0, "{text}");
++            assert!(commits.iter().any(|row| row == &[at, id, n, 0]), "{text}");
+             // rt's clock moved onto the trace's, which drift apart by far less than this
+             assert!(at <= kernel_start + 1_000_000, "{text}");
+             assert!(kernel_start <= kernel_end, "{text}");
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+index 4186b6c2803bd38122604b20c352ae514e6ea949..d2191896453590ee4ea5e928bc0d6f72f3527ac7 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+@@ -217,7 +217,7 @@ const METRICS_EVERY: u64 = 50_000_000;
+ /// (`crate::gpu::timing::trace_clock`): each is moved onto the trace's clock by the two clocks'
+ /// difference read at the handler, which is then only the time between those two reads; 0 stays
+ /// 0.
+-fn trace_commit(cb: &rt::CommandBuffer) -> Option<Handler> {
++fn trace_commit(cb: &rt::CommandBuffer, work: Option<&WorkNames>) -> Option<Handler> {
+     if !trace::on() {
+         return None;
+     }
+@@ -226,6 +226,9 @@ fn trace_commit(cb: &rt::CommandBuffer) -> Option<Handler> {
+         .wrapping_add(1);
+     let id = address(cb);
+     let at = trace::now();
++    // Match the address and commit number to cbdone. All parts of a guest command buffer
++    // carry the same WorkNames; a runtime buffer with no guest command buffer uses zero.
++    trace::event_at(at, "cbcommit", &[id, n, work.map_or(0, WorkNames::cb)]);
+     trace_metrics(at);
+     Some(Box::new(move |made: &rt::CommandBuffer| {
+         let host = rt::host_time();
+@@ -1342,7 +1345,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+                 seen.insert(0, Box::new(move |_made: &rt::CommandBuffer| hook()));
+             }
+             // The trace's cbdone goes after its error and its merge, before core's handlers.
+-            if let Some(done) = trace_commit(&self.rt) {
++            if let Some(done) = trace_commit(&self.rt, self.failure.work.get().map(Arc::as_ref)) {
+                 seen.insert(0, done);
+             }
+             // Its error is made before core's handlers run, as rt completes it, so a lost
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+index 88ac7d9602b0ae84dfe446dc1ae630213a17fcfd..e2c54952307ccd8ab3cd02144280b663a2119c16 100644
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -2410,6 +2410,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+         // cbbegun: queue, seqno: its begin is done, on the thread that began it (its queue's
+         // service thread), before its walk there or on its lane (`cenc`)
+         reims_vgpu_vulkan::core::trace::event("cbbegun", &[m.queue_obj_id, m.header.seqno]);
++        reims_vgpu_vulkan::core::trace::event(
++            "cbroute",
++            &[m.cb_obj_id, m.queue_obj_id, m.header.seqno],
++        );
+         Ok(Ok(begun))
+     }
+ 
+@@ -2803,6 +2807,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+         // A lost device names the guest's command buffer it stands for, where it loses it in
+         // flight ([`WorkNames`]): no encoder of it sets a pipeline state.
+         cb.names_work(&Arc::new(WorkNames::new(m.cb_obj_id)));
++        reims_vgpu_vulkan::core::trace::event("cbroute", &[m.cb_obj_id, queue_obj_id, seqno]);
+         let in_flight = InFlight::new(&counts.in_flight, &counts.out);
+         let mut events = EventOps::default();
+         let carried = event_ops(ops);
+@@ -11767,7 +11772,7 @@ mod tests {
+                 let mut fields = l.splitn(3, ' ');
+                 let (_, thread, rest) = (fields.next()?, fields.next()?, fields.next()?);
+                 let kind = rest.split(' ').next()?;
+-                ["cbbegun", "cenc", "cbwalked"]
++                ["cbbegun", "cbroute", "cenc", "cbwalked"]
+                     .contains(&kind)
+                     .then_some((thread, rest))
+             })
+@@ -11780,9 +11785,11 @@ mod tests {
+             rests,
+             [
+                 "cbbegun 1 7",
++                "cbroute 310 1 7",
+                 "cenc 1 7 16 2 1 0 0 0",
+                 "cbwalked 1 7",
+                 "cbbegun 1 8",
++                "cbroute 311 1 8",
+                 faulted.as_str()
+             ]
+         );

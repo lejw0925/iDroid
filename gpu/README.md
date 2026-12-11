@@ -244,6 +244,12 @@ one per line, which replaces the host's `-v` for that boot.
   `files/ikernel.log`.
 - `HOST_ENV='REIMS_VGPU_LOG=warn,reims_vgpu::trip=debug'`: the library's own times for
   each stage of a command buffer (it costs frame rate).
+- `REIMS_VGPU_TRACE` set to a writable file path records command buffer
+  timestamps. Join a `cbcommit` row to `cbdone` by the runtime buffer address
+  and commit number. The commit also gives the guest command buffer ID
+  (`0` for runtime work without a guest ID). Match that ID to `cbroute` to
+  find the guest queue ID and sequence number. Separate Vulkan submissions
+  from one guest command buffer share the same guest ID.
 - `ikernel --log frames`: besides the swaps, the calls made to the host a second, with
   their time.
 - `tests/guest/metaltri.m` also builds and runs on a Mac against the Mac's Metal: what a

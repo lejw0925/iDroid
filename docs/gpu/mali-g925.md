@@ -591,6 +591,13 @@ The pixel test uses a deterministic input and a reference on the same
 driver. It can check changes to Vulkan translation at fixed Metal dispatch
 dimensions.
 
+The same test also reproduced the Home Screen's 19×28 dispatch with a
+572×862 input, a 580×870 output and eight uniform words from a local
+capture of that dispatch. Two 20×20 dispatches matched every pixel of all
+eight mip levels. Mips 0 and 1 changed 504,600 and 126,150 pixels from
+the sentinel respectively. Using 16×16 threads with the same 32×32
+imageblock produced 117,504 differences in mip 0 and 54,864 in mip 1.
+
 #### SPIR-V optimization with the original dispatch dimensions
 
 At 20×20 threads and a 32×32 imageblock, `spirv-opt -O` reduced the
@@ -637,9 +644,25 @@ queue accounted for at least half in 7 of 40 cases.
 The command buffer timestamps include any gaps inside a buffer. This
 overlap measures how long previously submitted work was in progress. The
 pass durations identify the dominant dispatch in each overlapping buffer.
-The existing trace links display producers to their guest queues. Recording
-the queue and role for the other buffers at submission would distinguish
-work on the same queue from work submitted by another compositor queue.
+
+Two Home Screen and two Settings swipe captures with `cbcommit` and
+`cbroute` linked all 6,540 timestamped Vulkan submissions with guest
+command buffer IDs to their guest queues and sequence numbers within the
+measurement windows. The entries below count compositor submissions that
+waited at least 8 ms from the end of submission to the first GPU timestamp.
+Each is counted under the guest command buffer with the longest overlap.
+
+| Scene | Delayed submissions | Another buffer on same queue | Earlier part of same buffer | Another compositor queue |
+| --- | ---: | ---: | ---: | ---: |
+| Home Screen | 94 | 64 | 30 | 0 |
+| Settings | 43 | 30 | 4 | 9 |
+
+Every largest overlap on the Home Screen was a buffer containing a 19×28
+blur dispatch. In 92 of 94 cases the overlap covered at least half of the
+delay. Settings buffers contained 26×10 or 26×12 blur dispatches. The counts
+measure submission delay and overlap, independently of display-fence waits.
+The traced samples presented 112.2–114.9 FPS. The longest presentation
+interval was 116.4 ms and the Android crash log was empty.
 
 ## Display layer updates
 
