@@ -924,6 +924,70 @@ The original signed APK and its boot arguments were restored and checked.
 a 16.6 ms P95 and a 99.9 ms maximum at the start of the frame history.
 SpringBoard and the GPU host kept their PIDs and the crash buffer was empty.
 
+#### Matching first-swipe gaps to guest swaps on version 282
+
+Five swipes from each Home Screen page began after 12 seconds of idle.
+The page order alternated in pairs, and a panel capture verified the starting
+page before each wait. The diagnostic APK kept version 282's Vulkan library
+and GPU helper and added logging to the kernel, GPU host and panel JNI library.
+SurfaceFlinger present fences, panel buffer sequence numbers and GPU host copy
+acknowledgements linked 539 of 565 presents in the sampled windows to guest swaps.
+
+Each second-page swipe had one complete presentation interval above 24 ms
+during the touch. In two, the swap entered the queue 15.3–17.1 ms after the
+first missed 120 Hz refresh slot. In the other three it arrived 0.6–6.3 ms
+before that slot, then waited 14.3–16.8 ms for a shared GPU event.
+
+| Starting page | Complete gaps during the touch | First missed slot passed before the swap entered the queue | Swap entered the queue before the missed slot, GPU event pending at the slot |
+| --- | ---: | ---: | ---: |
+| First | 3 (25.0–66.6 ms) | 2 | 1 |
+| Second | 5 (33.3–49.9 ms) | 2 | 3 |
+
+The five first-page intervals that began before touch-down included part of
+the idle period. The first timestamp associated with a swap queued after
+touch-down came 27.6–84.2 ms after touch-down on the first page and
+47.9–59.1 ms on the second. The Android crash buffer stayed empty and the
+GPU host, SpringBoard and backboardd kept their PIDs across all ten swipes.
+
+The second ten-swipe capture also traced shared-event publication and Vulkan
+command completion. It matched 536 of 557 presents to guest swaps. On the
+second page, three swaps reached the queue before the first missed refresh
+and were still waiting for the shared event at that slot. The corresponding
+command streams all included an 18×28 `variable_blur_copy_base_mip_compute`
+dispatch with a 20×20 workgroup and 32×32 imageblock. Two other gaps in that
+capture had swaps that entered the guest queue after the first missed slot.
+
+| Second-page presentation gap | Shared-event wait | Wait start to Vulkan submission return | Submission return to first GPU timestamp | First to last GPU timestamp | GPU end to wait return |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 41.67 ms | 16.54 ms | 2.96 ms | 3.10 ms | 7.56 ms | 2.92 ms |
+| 24.95 ms | 14.16 ms | 2.42 ms | 2.25 ms | 8.63 ms | 0.85 ms |
+| 33.26 ms | 16.16 ms | 4.42 ms | 2.33 ms | 8.80 ms | 0.60 ms |
+
+Other traced Vulkan work covered 2.16–2.69 ms of those pre-execution
+intervals. All seven second-page waits of at least 12 ms in the capture
+matched commands containing that 18×28 dispatch. The calibrated timestamps
+span the whole Vulkan submission. The available Mali frequency events in
+those three swipes began after the commands had finished, so they could not
+establish the clock rate during execution. The Android crash buffer stayed
+empty and backboardd, SpringBoard and the GPU host kept their PIDs.
+
+`metalblurcheck` then replayed the 18×28 copy with a synthetic 558×862
+RGBA16Float input, a 566×870 BGRA8Unorm output and uniforms supplied from the
+local trace. The isolated Vivo GPU host alternated the Vulkan libraries from
+versions 281 and 282 in 281–282–282–281 order. Each run used six batches of
+24 dispatches per output. After discarding the first two batches per output,
+the median fell from 4.925 to 0.377 ms per dispatch, a 13.1× improvement for
+the isolated copy. All eight mip hashes agreed across builds and all runs
+reported zero pixel mismatches. Thermal status stayed at 0 at each reading
+and the Android crash buffer was empty. The replay used the existing
+cooperative clear in 282. Its speedup measures one dispatch and the swipe
+timestamps still include the other passes in the compositor submission.
+
+After reinstalling and verifying the original signed version 282, a
+21.4-second Home Screen run presented 113.4 FPS with an 11.1 ms P95 and a
+99.8 ms maximum at the start of the captured history. The Android crash
+buffer was empty and the guest and GPU host PIDs held through the run.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
