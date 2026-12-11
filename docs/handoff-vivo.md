@@ -29,6 +29,7 @@ The important milestones on `main` are listed below.
 | `e156431` | Restored reproducible GPU patch application and preserved the shader cache version. |
 | `a89c125` | Preserved local launchd jobs during policy migration and restored `fwprep job -policy-only`. |
 | `ff9a886` | Measured writable-buffer synchronization separately at submission and completion. |
+| `fb8feca` | Limited copied-buffer synchronization to the bound buffer's span in a shared slab. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
@@ -69,7 +70,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The Vivo test APK is local at `work/vivo/merge-2da0714/vivolab-252.apk` with SHA-256 `58019dcc381a3c951f4ae84f7f5856505acfb7fc69c8f865f746f0a54bdc2809`. It includes a rebuilt fwprep and matches the certificate of the saved rollback APK `vivolab-214.apk` in the same directory. The Vivo test package uses its own signing identity.
+The installed Vivo test APK is local at `work/vivo/copied-span/candidate.apk` with SHA-256 `436ad978272799f9e4ac5b248a7fc8f417d79c545f470f0940661da1fd922c74`. It uses the same test signing identity as the original version 252 APK at `work/vivo/merge-2da0714/vivolab-252.apk`. That APK is the rollback image and has SHA-256 `58019dcc381a3c951f4ae84f7f5856505acfb7fc69c8f865f746f0a54bdc2809`.
 
 ## GitHub handoff checklist
 

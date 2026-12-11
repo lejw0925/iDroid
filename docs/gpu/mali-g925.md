@@ -457,6 +457,11 @@ IOSurface readback, 1170×2532 framebuffer fetch, and surface cleanup. Eight
 triangle runs passed in the stress test, and all nine GPU contexts closed,
 including the context that was killed.
 
+With the same build, `gpu/perf/drag.sh home 110` captured 13,234 intervals
+over 117.3 seconds at 112.8 FPS. P95 was 16.5 ms and the longest interval
+was 99.8 ms. The Android crash log stayed empty. The GPU temperature went
+from 54.7 °C to 75.6 °C at the end, with thermal status 0 at both readings.
+
 ## Importing GPU buffer memory on Android
 
 On the Vivo V2419A with its Android 15 Mali r49p1 driver, Vulkan offers no
