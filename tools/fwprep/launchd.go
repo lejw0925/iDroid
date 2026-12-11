@@ -12,10 +12,9 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
-// launchdCoreKeepLabels changes so existing roots automatically re-prune from
+// Bump when the launchd policy changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next fwprep job or fwprep data.
-const launchdPruneVersion = "p1-2-v8\n"
+const launchdPruneVersion = "p1-2-v9\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -362,6 +361,10 @@ var launchdCoreKeepLabels = map[string]bool{
 // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
 // keeping their MachServices intact so they still launch on demand.
 func pruneLaunchdCache(root string) error {
+	return pruneLaunchdCacheWithJobs(root, true)
+}
+
+func pruneLaunchdCacheWithJobs(root string, registerJobs bool) error {
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
 	origPath := cachePath + ".orig"
@@ -379,12 +382,7 @@ func pruneLaunchdCache(root string) error {
 		if err != nil {
 			return fmt.Errorf("read launchd.plist: %w", err)
 		}
-		tmp := origPath + ".tmp"
-		if err := os.WriteFile(tmp, origBytes, 0o644); err != nil {
-			return fmt.Errorf("backup launchd.plist: %w", err)
-		}
-		if err := os.Rename(tmp, origPath); err != nil {
-			os.Remove(tmp)
+		if err := writeFileAtomic(origPath, origBytes); err != nil {
 			return fmt.Errorf("commit launchd.plist.orig: %w", err)
 		}
 	} else {
@@ -400,12 +398,35 @@ func pruneLaunchdCache(root string) error {
 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
 	}
 
+	// Save jobs added after the firmware cache was backed up. The original definitions
+	// supply the firmware's jobs so the current policy can restore or prune them.
+	originalJobs, _ := doc["LaunchDaemons"].(map[string]any)
+	localJobs := map[string]any{}
+	if originalJobs != nil {
+		current, err := os.ReadFile(cachePath)
+		if err != nil {
+			return fmt.Errorf("read installed launchd.plist: %w", err)
+		}
+		var installed map[string]any
+		if _, err := plist.Unmarshal(current, &installed); err != nil {
+			return fmt.Errorf("unmarshal installed launchd.plist: %w", err)
+		}
+		jobs, _ := installed["LaunchDaemons"].(map[string]any)
+		for key, job := range jobs {
+			if _, exists := originalJobs[key]; !exists {
+				localJobs[key] = job
+			}
+		}
+	}
 	watch := isWatch(root)
 	pruneLaunchdDocFor(doc, watch)
+	for key, job := range localJobs {
+		originalJobs[key] = job
+	}
 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
 	// without them, whatever happens after this. (They are built for the phone's system.)
-	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
-		ownJobs(root, lds)
+	if registerJobs && originalJobs != nil && !watch {
+		ownJobs(root, originalJobs)
 	}
 
 	out, err := plist.Marshal(doc, plist.BinaryFormat)
@@ -587,6 +608,7 @@ func ownJobs(root string, lds map[string]any) bool {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
+	policyOnly := fl.Bool("policy-only", false, "update the firmware job policy without registering iDroid daemons")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -598,11 +620,14 @@ func jobCmd(args []string) error {
 	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
 		return err
 	}
-	if err := pruneLaunchdCache(*root); err != nil {
+	if err := pruneLaunchdCacheWithJobs(*root, !*policyOnly); err != nil {
 		return err
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {
 		return err
+	}
+	if *policyOnly {
+		return nil
 	}
 	return ensureOwnJobs(*root)
 }
