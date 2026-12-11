@@ -2720,7 +2720,7 @@ index 63b1cdd6a74d4c71449f439f00995abbffec951f..f311078d2acaebac5c93ac2c476c843a
          module,
          entry,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412eed53c6f6b 100644
+index 61b0456130da71e8dff08825e847f6be9ac3fb5e..15fc6648a6f1fe4861138f454557cef8133262c4 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -975,6 +975,10 @@ pub struct RenderCommandEncoder {
@@ -2851,13 +2851,15 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
              let writes: Vec<vk::WriteDescriptorSet> = (infos.iter())
                  .map(|(color, info)| {
                      vk::WriteDescriptorSet::default()
-@@ -2567,10 +2597,13 @@ impl RenderCommandEncoder {
-     /// before a later draw's input reads of the same pixel by it. Counted in
+@@ -2568,9 +2598,15 @@ impl RenderCommandEncoder {
      /// [`Metrics::attachment_in_place_reads`](crate::Metrics::attachment_in_place_reads).
      fn in_place_ordered(&mut self) {
-+        let needs_barrier =
-+            self.in_place_owed || (self.in_place_first_pending && !self.orders_input_reads());
          let core = &*self.core;
++        let needs_barrier = if core.raster_order {
++            self.in_place_first_pending
++        } else {
++            self.in_place_owed || self.in_place_first_pending
++        };
          let building = (self.building.as_mut())
              .expect("an encoder holds its command buffer's recording until it ends");
 -        if self.in_place_owed {
@@ -2866,7 +2868,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
              let barrier = [vk::MemoryBarrier2::default()
                  .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                  .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-@@ -2585,11 +2618,21 @@ impl RenderCommandEncoder {
+@@ -2585,11 +2621,21 @@ impl RenderCommandEncoder {
              unsafe { core.device.cmd_pipeline_barrier2(self.command, &dependency) };
              building.count(Metric::OtherBarriers);
              building.count(Metric::InPassBarriers);
@@ -2889,7 +2891,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
      /// The pass writes memory outside its draws, a copy of a texture over a buffer or of a
      /// Managed buffer (`crate::over`) or a move of a heap texture an alias left stale
      /// (`crate::alias`), which may reach an image a draw reads through its shadow: every shadow
-@@ -3570,6 +3613,76 @@ impl RenderCommandEncoder {
+@@ -3570,6 +3616,76 @@ impl RenderCommandEncoder {
                  Some((buffer, reached, place, vk::IndexType::from_raw(ty.as_raw())))
              }
          };
@@ -2966,7 +2968,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
          let index_buffer = index.map(|(buffer, ..)| buffer);
          if self.dirty_offsets != [0; TABLES] {
              let updated = self.facts.held
-@@ -3638,11 +3751,12 @@ impl RenderCommandEncoder {
+@@ -3638,11 +3754,12 @@ impl RenderCommandEncoder {
              }
          }
          // Metal orders a colour attachment's read (`[[color(n)]]`) after every earlier fragment of
@@ -2983,7 +2985,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
              let fetched: Vec<u32> = (draws.fetched.iter())
                  .filter_map(|&color| self.pass.colors.get(color as usize)?.as_ref())
                  .map(|target| target.texture.hazard_id())
-@@ -3804,6 +3918,9 @@ impl RenderCommandEncoder {
+@@ -3804,6 +3921,9 @@ impl RenderCommandEncoder {
                  self.overs_after(commands);
              }
          }
@@ -2993,7 +2995,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
          if inputs {
              self.inputs_written()?;
          }
-@@ -4401,6 +4518,11 @@ impl RenderCommandEncoder {
+@@ -4401,6 +4521,11 @@ impl RenderCommandEncoder {
                  .texture(slot)
                  .is_some_and(|t| t.held_as_words())
          });
@@ -3005,7 +3007,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
          let pipeline = compiled.pipeline(topology, self.raster, words, self.own_inputs())?;
          let shapes = indirect.shapes(
              &self.core,
-@@ -4569,6 +4691,9 @@ impl RenderCommandEncoder {
+@@ -4569,6 +4694,9 @@ impl RenderCommandEncoder {
                      kind: DrawKind::FetchedAttachment,
                  }))
              };
@@ -3015,7 +3017,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
              let Some(target) = (self.pass.colors.get(color as usize)).and_then(Option::as_ref)
              else {
                  return fetched();
-@@ -4576,12 +4701,22 @@ impl RenderCommandEncoder {
+@@ -4576,12 +4704,22 @@ impl RenderCommandEncoder {
              // Without the loop, a colour the pass renders as its own input attachment, which the
              // function reads through that input where its word says so, is read in place: where
              // its image holds the format itself, so the input, an attachment view, reads what the
@@ -3040,7 +3042,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
              {
                  found.in_place.colors.push(color);
                  continue;
-@@ -4737,9 +4872,6 @@ impl RenderCommandEncoder {
+@@ -4737,9 +4875,6 @@ impl RenderCommandEncoder {
                          .expect("an encoder holds its command buffer's recording until it ends")
                          .count(Metric::AttachmentLoopReads);
                  }
@@ -3050,7 +3052,7 @@ index 61b0456130da71e8dff08825e847f6be9ac3fb5e..946a296989e6f5349f97c8c54a7412ee
              }
              None => self.clear_attachment_reads(),
          }
-@@ -5105,6 +5237,7 @@ impl RenderCommandEncoder {
+@@ -5105,6 +5240,7 @@ impl RenderCommandEncoder {
          // barriers of its own.
          unsafe { self.pass.begin(&core.device, self.command, true) };
          self.wrote = false;
@@ -4289,19 +4291,6 @@ index 945e7bf920e5e959858539e5310fac73acf213fc..f28b98c923e14a41ab5b70aa27217ee3
      );
 -    assert!(TIME_DOMAINS[1] == crate::HOST_DOMAIN);
  }
-diff --git a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-index 2881a1bc5ef4eb206a0c61251d283c809c0ec1b7..f5a5362ec5b59155add43ff7539418b6f4bd9e9e 100644
---- a/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/in_place_reads.rs
-@@ -113,7 +113,7 @@ mod on_device {
-                 ];
-                 let (form, want) = match (looped, inputs && own_pixel) {
-                     (true, _) => ("the feedback loop", [2, 0, 0, 0, 0, 0]),
--                    (false, true) => ("the input attachment, in place", [0, 2, 1, 0, 0, 0]),
-+                    (false, true) => ("the input attachment, in place", [0, 2, 2, 0, 0, 0]),
-                     (false, false) => ("its shadow", [0, 0, 0, 1, 0, 0]),
-                 };
-                 assert_eq!(
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
 index fddcf55fb7dc1c8a5a306fd01426a371e754e1d5..dd1aaa972713ea836a7f1fc0088c72039f4d1e3d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs

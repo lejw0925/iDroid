@@ -114,7 +114,7 @@ func TestMigrateLegacyBatteryRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			legacy := buildRegistry(dt)
+			legacy := buildRegistry(dt, false)
 			platform := legacy.children[0]
 			var batteryID uint64
 			for i, service := range platform.children {
@@ -178,5 +178,58 @@ func TestMigrateLegacyBatteryRegistry(t *testing.T) {
 				t.Fatalf("second refresh: made %v, err %v", made, err)
 			}
 		})
+	}
+}
+
+// The fuse state that lets a phone's firmware skip its activation is the phone's alone: a
+// watch's tree keeps what its template has.
+func TestFuseStateIsThePhonesAlone(t *testing.T) {
+	tree := func(model string) *dtNode {
+		return &dtNode{
+			props: []dtProp{{name: "model", value: []byte(model + "\x00")}},
+			children: []*dtNode{{props: []dtProp{
+				{name: "name", value: []byte("chosen\x00")},
+				{name: "effective-production-status-ap", value: u32(1)},
+			}}},
+		}
+	}
+	var find func(n *regNode) *regNode
+	find = func(n *regNode) *regNode {
+		if n.name == "chosen" {
+			return n
+		}
+		for _, c := range n.children {
+			if f := find(c); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	chosen := func(model string) vDict {
+		n := find(buildRegistry(tree(model), false))
+		if n == nil {
+			t.Fatalf("%s: no chosen", model)
+		}
+		return n.props
+	}
+	get := func(d vDict, k string) (value, bool) {
+		v, i := d.get(k)
+		return v, i >= 0
+	}
+	phone, watch := chosen("iPhone14,7"), chosen("Watch7,1")
+	if v, ok := get(phone, "effective-production-status-ap"); !ok || !bytes.Equal([]byte(v.(vData)), u32(0)) {
+		t.Errorf("phone: effective-production-status-ap = %v, want the demoted state", v)
+	}
+	if _, ok := get(phone, "certificate-production-status"); !ok {
+		t.Error("phone: no certificate-production-status")
+	}
+	if v, ok := get(watch, "effective-production-status-ap"); !ok || !bytes.Equal([]byte(v.(vData)), u32(1)) {
+		t.Errorf("watch: effective-production-status-ap = %v, want the template's", v)
+	}
+	if _, ok := get(watch, "certificate-production-status"); ok {
+		t.Error("watch: certificate-production-status was added")
+	}
+	if v, ok := get(watch, "display-scale"); !ok || !bytes.Equal([]byte(v.(vData)), u32(2)) {
+		t.Errorf("watch: display-scale = %v, want 2", v)
 	}
 }
