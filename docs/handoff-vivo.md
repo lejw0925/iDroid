@@ -41,6 +41,7 @@ The important milestones on `main` are listed below.
 | `32d53ea` | Regenerated the merged GPU patch series and kept the Vivo optimizations. |
 | `00a94b2` | Added the `metalblurcheck` guest test for pixel comparisons across output mip levels. |
 | `60114f4` | Linked timed Vulkan submissions to their guest queues and captured the 19×28 Home Screen workload. |
+| `0980ac5` | Added interleaved GPU batch timing to the blur pixel regression. |
 
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
@@ -88,9 +89,11 @@ Four new traces tied all 6,540 submissions with guest IDs to their queues. All 9
 
 Removing two duplicate barriers from the Vulkan translation of the 19×28 dispatch preserved every pixel. Four runs per variant measured 5.160 ms per later dispatch for the original and 5.222 ms with the two barriers removed. Requesting unrolling of the two slice-write loops also preserved every pixel and produced overlapping times. Both variants ran in an isolated GPU host. The installed version 281 APK booted using the existing prepared firmware and its SHA-256 matched the baseline. A 23.5-second swipe test on the restored APK presented 113.0 FPS with an 8.5 ms P95 interval, a 99.8 ms maximum and an empty Android crash log. See the [shader comparisons](gpu/mali-g925.md#removing-duplicate-barriers-in-the-1928-dispatch).
 
+The 19×28 replay measured 5.20 ms per dispatch with the driver-provided workgroup initializer and 0.50 ms after removing it. A cooperative clear of the full array followed by a barrier preserved all eight mips and measured 0.64 ms. Two follow-up runs requesting unrolling measured 0.34 ms. These were isolated shader replacements using the installed Metal bundle and prepared firmware. See the [workgroup initialization measurements](gpu/mali-g925.md#threadgroup-memory-initialization-in-the-1928-dispatch).
+
 ## Next experiments
 
-1. Measure the imageblock scratch loads and texture writes separately in the 19×28 replay. Preserve the original guest workgroup and compare every mip before trying any faster lowering in the full compositor.
+1. Emit cooperative initialization for the imageblock arena in the translator. Test unwritten cells and partial workgroups, compare all eight mips with the stock shader, then measure presented FPS and frame intervals on the full compositor.
 2. Profile the SpringBoard main thread during the reproduced Home Screen intervals. Use the first page, the second page and Settings comparisons to distinguish guest CPU work from delays later in the display path.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 

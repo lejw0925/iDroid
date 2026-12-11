@@ -708,6 +708,36 @@ individual run medians overlapped at 5.144–5.299 ms and 5.183–5.302 ms,
 respectively. A driver may ignore this hint, so the run measures the effect
 of requesting unrolling on this device.
 
+#### Threadgroup memory initialization in the 19×28 dispatch
+
+The replay keeps the 20×20 workgroup, the 32×32 imageblock, and the original
+texture formats. Each run issues six batches of 24 dispatches. Times are
+medians per dispatch after discarding the first two batches of each run.
+Each comparison uses its own interleaved baseline. Thermal status was 0
+throughout the measurements, with the regular 338 MHz GPU stack floor.
+
+| Diagnostic change | Runs per variant | Original | Candidate | Pixel comparison |
+| --- | ---: | ---: | ---: | --- |
+| Pack half values and combine adjacent workgroup word accesses | 2 | 5.226 ms | 5.390 ms | All eight mips match |
+| Reuse texture dimension and mip queries | 3 | 5.200 ms | 5.241 ms | All eight mips match |
+| Optimize the original module with `spirv-opt -O` | 2 | 5.207 ms | 5.369 ms | All eight mips match |
+| Replace fetch results with constants | 2 | 5.242 ms | 5.316 ms | Computed values change |
+| Write constant texels to both mips and remove dead code | 3 | 5.133 ms | 0.267 ms | All 630,750 write coordinates match |
+| Remove the workgroup array's null initializer | 2 | 5.199 ms | 0.502 ms | All eight mips match |
+| Clear the entire workgroup array in a strided loop, then synchronize | 3 | 5.155 ms | 0.642 ms | All eight mips match |
+| Request unrolling of the same clear loop | 2 | 5.244 ms | 0.338 ms | All eight mips match |
+
+The explicit clear gives each invocation a disjoint set of 32-bit words in
+the 11,392-byte array. A workgroup barrier with acquire-release semantics
+orders the stores before the original shader runs. This preserves the zero
+values needed by shaders that read unwritten imageblock cells, including
+partial workgroups. The pasted-in SPIR-V was checked with the Vulkan 1.3
+validator and ran in an isolated GPU host. Removing the initializer was a
+timing control specific to this dispatch. Changing the compiler's code
+generation can also affect these timings, so the differences do not assign
+an independent cost to each GPU operation. The swipe FPS measurements use
+the installed APK and are separate from the replay.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
