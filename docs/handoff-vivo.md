@@ -88,6 +88,8 @@ On version 283, three App Library runs presented 61.4–63.6 FPS for 17.5 second
 
 In a short diagnostic comparison at GPU thermal severity 0, App Library GPU submissions had a 10.3 ms median in both runs. The common 16-pass workload spent 2.18–2.38 ms in the background downsample and 2.26–2.29 ms in its longest full-screen pass. Additional timestamps placed 2.11–2.24 ms inside the downsample's Vulkan rendering interval, with a 0.07 ms median difference from the complete pass. The signed 283 APK was restored and verified. See the [individual pass captures](gpu/mali-g925.md#app-library-render-pass-timings).
 
+Querying the image size directly reduced the downsample median by 0.06–0.30 ms in four matched comparisons. Presented FPS overlapped and P95 stayed near 25 ms. Five offline shader comparisons verified that the direct form lets the optimizer combine 12–28 level-0 size queries into two without reducing the number of sampling instructions. The comparison APK used the direct form and kept the original query count. See the [direct image size query comparison](gpu/mali-g925.md#direct-image-size-queries-during-sampling).
+
 Version 283 presented 115.1 FPS over 23.5 seconds on the Home Screen and 114.2 FPS over 17.0 seconds in Settings. Five Android background and foreground cycles resumed presenting and retained the asynchronous release-fence path on Android 15. The smoke test produced an empty Android crash log and retained the guest and GPU host processes.
 
 The Android camera bridge now copies 0° and 180° NV12 frames using ARM64 NEON. An ARM64 probe compared 1,058 outputs against a scalar reference, including rows that ended at a guard page. Two runs per build on the Vivo measured these median copy times.
@@ -181,7 +183,7 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 
 ## Next experiments
 
-1. Isolate the draws in the App Library background downsample that reads the 1216×2560 attachment. Compare texture sampling and render-encoder interruptions within the measured Vulkan rendering interval.
+1. Test reusing level-0 image dimensions within a shader block when the texture binding is fixed. Check render output and App Library presentation on the Vivo.
 2. Match late Settings guest submissions to the foreground guest's first transaction and the compositor wakeup. Confirm the displayed screen at the start of longer captures.
 3. Check how the renderer can identify Memoryless attachments whose pixels are never needed after a Vulkan pass ends. Test store elision using those lifetimes on the Vivo compositor. The standalone benchmark showed similar timings with ordinary and lazy allocations when stores were discarded.
 4. Characterize the camera's `R10Unorm_PACKED` attachment writes with a pixel readback before adding a Vulkan mapping. Track the separate compute pipeline refusals from the camera boot log.

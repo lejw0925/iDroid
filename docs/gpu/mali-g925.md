@@ -1342,6 +1342,41 @@ Isolating shader execution requires another measurement. [Vulkan timestamp query
 The GPU sensor reported severity 0 at both ends of both captures, the
 Android crash log was empty, and the original signed APK was restored.
 
+### Direct image size queries during sampling
+
+The sampler lowering already has the image before creating a sampled image
+with the sampler. The candidate queried the original value for its level-0
+size, eliding the subsequent extraction of the same image. In five
+RGBA16Float fragment variants from the on-device capture, the candidate
+removed 12–28 image extractions per module and retained the original
+texture size queries and sample instructions. Applying the Android NDK's
+`spirv-opt -O` offline to the direct form reduced those size queries to
+two per module. All five offline outputs passed `spirv-val`. The on-device
+candidate used the direct form without the offline optimizer.
+
+The paired diagnostic APKs shared the render timestamps and differed only
+in the sampling lowering in `libreims_vgpu.so`. Each capture sent five
+pairs of vertical swipes. The second sequence reversed the installation
+order and warmed the icons before measuring. Some icons were still loading
+in the first captures after each install. The displayed mode stayed at
+120 Hz. The table trims 0.5 seconds at each end of the presentation window.
+
+| Capture | Presented FPS | P95 interval | Median downsample pass | Median GPU submission |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline, first sequence 1 | 62.11 | 24.96 ms | 2.476 ms | 10.5 ms |
+| Baseline, first sequence 2 | 63.35 | 24.97 ms | 2.405 ms | 10.4 ms |
+| Direct query, first sequence 1 | 64.26 | 24.96 ms | 2.412 ms | 10.3 ms |
+| Direct query, first sequence 2 | 63.55 | 24.97 ms | 2.109 ms | 10.1 ms |
+| Direct query, reversed sequence 1 | 61.39 | 24.98 ms | 2.279 ms | 10.3 ms |
+| Direct query, reversed sequence 2 | 62.11 | 24.97 ms | 2.089 ms | 10.1 ms |
+| Baseline, reversed sequence 1 | 60.66 | 24.98 ms | 2.355 ms | 10.3 ms |
+| Baseline, reversed sequence 2 | 62.56 | 25.00 ms | 2.322 ms | 10.4 ms |
+
+The candidate shortened each matching downsample median by 0.06–0.30 ms.
+Presentation rates overlapped and P95 stayed at about 25 ms. The GPU sensor
+reported 54.4–64.6 °C at the start and 74.5–87.8 °C at the end. The original
+signed APK was restored after the comparison.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
