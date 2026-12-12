@@ -14,7 +14,7 @@ import (
 
 // Bump when the launchd policy changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next fwprep job or fwprep data.
-const launchdPruneVersion = "p1-2-v11\n"
+const launchdPruneVersion = "p1-2-v12\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -585,8 +585,8 @@ func ensureOwnJobs(root string) error {
 }
 
 // ownJobs puts iDroid's jobs into a cache's LaunchDaemons: the installer always, the DNS
-// stand-in where its binary is (and mDNSResponder then gives up its service). Says whether
-// anything changed.
+// bridge where its binary is (taking over mDNSResponder's DNS-SD service and socket).
+// Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	want := installerJob()
 	changed := !reflect.DeepEqual(lds[installerJobKey], want)
@@ -594,6 +594,10 @@ func ownJobs(root string, lds map[string]any) bool {
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
+	const listener = "Listeners" // the firmware's /var/run/mDNSResponder socket
+	mdnsSockets, _ := mdns["Sockets"].(map[string]any)
+	currentDNS, _ := lds[dnsJobKey].(map[string]any)
+	dnsSockets, _ := currentDNS["Sockets"].(map[string]any)
 	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	if err == nil && services != nil {
 		job := map[string]any{
@@ -601,11 +605,22 @@ func ownJobs(root string, lds map[string]any) bool {
 			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
 			"UserName":         "mobile",
 			"MachServices":     map[string]any{service: true},
-			// Up from boot: DNS-SD's local socket (/var/run/mDNSResponder, #210) is bound by
-			// the daemon itself, and a client that connects there first (getaddrinfo) would
-			// otherwise find nothing until something asked for the Mach service.
-			"RunAtLoad": true,
-			"KeepAlive": true,
+			"RunAtLoad":        true,
+			"KeepAlive":        true,
+		}
+		// launchd already binds this path for the firmware job. Move its listener to
+		// the bridge along with the Mach service, keeping it across daemon restarts.
+		socket := dnsSockets[listener]
+		if nativeSocket := mdnsSockets[listener]; nativeSocket != nil {
+			socket = nativeSocket
+			delete(mdnsSockets, listener)
+			if len(mdnsSockets) == 0 {
+				delete(mdns, "Sockets")
+			}
+			changed = true
+		}
+		if socket != nil {
+			job["Sockets"] = map[string]any{listener: socket}
 		}
 		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
 		delete(services, service)
@@ -613,6 +628,13 @@ func ownJobs(root string, lds map[string]any) bool {
 	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
 		delete(lds, dnsJobKey)
 		services[service] = true
+		if socket := dnsSockets[listener]; socket != nil {
+			if mdnsSockets == nil {
+				mdnsSockets = map[string]any{}
+				mdns["Sockets"] = mdnsSockets
+			}
+			mdnsSockets[listener] = socket
+		}
 		changed = true
 	}
 	return changed

@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
+#include <launch.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -385,7 +386,7 @@ static void* accept_loop(void* arg) {
   return NULL;
 }
 
-static void serve_local_socket(void) {
+static int open_local_socket(void) {
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un a = {0};
   a.sun_len = sizeof a;
@@ -394,8 +395,33 @@ static void serve_local_socket(void) {
   if (fd < 0 || bind(fd, (struct sockaddr*)&a, sizeof a) || listen(fd, 64)) {
     fprintf(stderr, "idroid-dns: no local socket: %s\n", strerror(errno));
     if (fd >= 0) close(fd);
-    return;
+    return -1;
   }
-  pthread_t t;
-  if (pthread_create(&t, NULL, accept_loop, (void*)(intptr_t)fd) == 0) pthread_detach(t);
+  return fd;
+}
+
+static void start_accept_loop(int fd) {
+  pthread_t thread;
+  int error = pthread_create(&thread, NULL, accept_loop, (void*)(intptr_t)fd);
+  if (error) {
+    fprintf(stderr, "idroid-dns: accept thread: %s\n", strerror(error));
+    close(fd);
+  } else {
+    pthread_detach(thread);
+  }
+}
+
+static void serve_local_socket(void) {
+  int* listeners = NULL;
+  size_t count = 0;
+  int error = launch_activate_socket("Listeners", &listeners, &count);
+  if (!error) {
+    for (size_t i = 0; i < count; ++i) start_accept_loop(listeners[i]);
+    free(listeners);
+  } else if (error == ENOENT || error == ESRCH) {
+    int fd = open_local_socket();
+    if (fd >= 0) start_accept_loop(fd);
+  } else {
+    fprintf(stderr, "idroid-dns: cannot activate local socket: %s\n", strerror(error));
+  }
 }

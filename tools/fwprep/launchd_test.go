@@ -74,7 +74,12 @@ func TestDNSJob(t *testing.T) {
 	}
 	const service = "com.apple.dnssd.service"
 	const control = "com.apple.mDNSResponder.control"
-	mdns := map[string]any{"MachServices": map[string]any{service: true, control: true}}
+	listener := map[string]any{"SockPathName": "/var/run/mDNSResponder"}
+	other := map[string]any{"SockPathName": "/var/run/other"}
+	mdns := map[string]any{
+		"MachServices": map[string]any{service: true, control: true},
+		"Sockets":      map[string]any{"Listeners": listener, "Other": other},
+	}
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{mdnsJobKey: mdns}}); err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +111,18 @@ func TestDNSJob(t *testing.T) {
 		}
 		if installed && job["MachServices"].(map[string]any)[service] != true {
 			t.Fatal("bridge did not claim DNS-SD")
+		}
+		nativeSockets := jobs[mdnsJobKey].(map[string]any)["Sockets"].(map[string]any)
+		if !reflect.DeepEqual(nativeSockets["Other"], other) {
+			t.Fatal("unrelated firmware socket changed")
+		}
+		if installed {
+			sockets, _ := job["Sockets"].(map[string]any)
+			if nativeSockets["Listeners"] != nil || !reflect.DeepEqual(sockets["Listeners"], listener) {
+				t.Fatalf("bridge sockets = %#v, firmware sockets = %#v", sockets, nativeSockets)
+			}
+		} else if !reflect.DeepEqual(nativeSockets["Listeners"], listener) {
+			t.Fatalf("firmware did not recover its listener: %#v", nativeSockets)
 		}
 	}
 }
