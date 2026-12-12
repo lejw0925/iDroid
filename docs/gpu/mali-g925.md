@@ -1406,6 +1406,46 @@ medians exceeded the 8.33 ms refresh budget. The Android crash logs were
 empty and the signed 283 APK was restored. The shader change stays out of
 the production patch series.
 
+### After merging upstream through 40abc64
+
+Signed APK 284 booted the existing iOS volume with the vendor Mali Vulkan
+driver and migrated its launch policy to v11. The merge uses the upstream
+guarded descriptors and texture write tracking. Local bitmap tracking keeps
+upstream's 64-range limit before switching to a bounded bitmap. The app's
+release fences and the GPU host's present sequence checks remain active.
+Android refused the GPU host's performance hint session.
+
+| Build and workload | Duration | Presented FPS | P95 interval | Longest interval | GPU temperature |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 283 App Library | 17.6 s | 61.3 | 25.0 ms | 83.2 ms | 49.3 to 68.1 °C |
+| 284 App Library | 17.6 s | 61.6 | 25.0 ms | 183.1 ms | 63.5 to 85.0 °C |
+| 284 Home Screen | 19.2 s | 112.9 | 8.5 ms | 99.9 ms | |
+
+Both App Library captures used `gpu/perf/drag.sh library 14` and the
+display reported 120 Hz throughout. The 284 App Library capture had one
+interval longer than 100 ms, at the start. Discarding 0.5 seconds at both
+ends leaves 62.17 FPS and an 86.0 ms longest interval. The GPU ended that
+run at thermal severity 3. An earlier build of the merge measured 60.4 FPS
+with a 77.6 ms longest interval at severity 0 throughout a separate run.
+The builds differed only in the library's source comments and a unit-test
+addition. The measured scrolling rates overlap the 283 baseline.
+
+The device passed triangle and compute readback, IOSurface readback, and
+1170×2532 three-attachment framebuffer fetch with zero mismatches. Surface
+cleanup released all three contexts. Eight stress iterations completed
+and all nine contexts closed, including the one stopped during execution.
+The guest compositor, SpringBoard, and the GPU host kept their PIDs during
+the booted app's scroll and Android Home and reentry checks. The Android
+crash log was empty during those checks.
+
+Both patch series replayed from their pinned revisions. The 16 copied-memory
+tests passed serially. In the parallel run, one test that reads shared
+diagnostic counters observed increments from other tests. Four imageblock
+tests, four descriptor-array tests, the Android host tests, the Java torch
+state test, and the fwprep Go tests passed. The GPU library, helper, host,
+kernel, and APK built on Linux. The unchanged guest GPU bundle and older
+camera and installer binaries were reused.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
