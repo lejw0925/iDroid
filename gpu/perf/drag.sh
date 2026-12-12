@@ -120,8 +120,22 @@ if [ -n "${sampler:-}" ]; then
   wait "$sampler"
   cat "$OUT/kgsl.txt"
 fi
-dsh "grep -a 'frames:' $IOS_LOG | tail -n +$(("${n0:-0}"+1)) | cut -c1-${WIDTH:-100}"
-dsh "grep -a 'frames to the app' $HOST_LOG | tail -n +$(("${h0:-0}"+1))"
+# What each log gained during the drag: the lines after its pre-run count. grep -c prints
+# nothing for a missing or unreadable log and adb may pass its error on, so a count that is
+# not a plain number starts at the first line. The arithmetic stays here and unquoted:
+# macOS's bash 3.2 stops on a quoted operand in $((...)).
+logged_since() {
+  local from command
+  case ${3:-} in
+    ''|*[!0-9]*) from=1 ;;
+    *) from=$(($3 + 1)) ;;
+  esac
+  command="grep -a '$2' $1 | tail -n +$from"
+  [ $# -lt 4 ] || command="$command | cut -c1-$4"
+  dsh "$command"
+}
+logged_since "$IOS_LOG" 'frames:' "$n0" "${WIDTH:-100}"
+logged_since "$HOST_LOG" 'frames to the app' "$h0"
 python3 "$HERE/frame-timing.py" "$L" "$OUT/latency.txt" "$OUT/timestats-before.txt" "$OUT/timestats-after.txt"
 result=$?
 [ "$mode" = settings ] && bash "$P" key home > /dev/null 2>&1
