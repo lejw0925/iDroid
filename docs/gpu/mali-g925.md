@@ -358,6 +358,41 @@ The three runs measured 113.3, 113.7, and 113.1 FPS. Android crash logs were
 empty and the before and after GPU thermal samples had status 0. The
 diagnostic app was removed by reinstalling the verified bitmap APK.
 
+### Eligibility of missed presentation slots on Vivo
+
+Four Home Screen runs on the NEON camera APK took place in baseline, trial,
+trial, baseline order on the same guest boot. Only the panel JNI library was
+replaced. For each frame it recorded the cached deadlines, the preceding
+reservation, the actual selection and the SurfaceFlinger latch and present
+fences. All 300 single-period gaps matched a transaction. The table excludes
+the first and last second of each run.
+
+| Scheduling | Presented FPS | P95 interval | Longest interval | Gaps skipping one refresh |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline 1 | 114.9 | 8.59 ms | 25.0 ms | 78 |
+| Trial 1 | 112.7 | 16.63 ms | 25.0 ms | 108 |
+| Trial 2 | 116.0 | 8.38 ms | 41.6 ms | 59 |
+| Baseline 2 | 116.1 | 8.39 ms | 25.0 ms | 55 |
+
+In 119 of the 133 baseline gaps that skipped one refresh, the app selected a
+later slot even though it had the frame and its buffer was ready at least
+2 ms before the missed refresh. At the selection point, 57 of those slots
+had passed the advertised Android latch deadline, 60 were within the 1.8 ms
+margin, one was already reserved, and one was absent from the cached slots.
+The advertised deadline was about 10.3 ms before expected presentation.
+Android uses that deadline to tell the client when the frame should be ready.
+[Android NDK Choreographer reference](https://developer.android.com/ndk/reference/group/choreographer#achoreographerframecallbackdata_getframetimelinedeadlinenanos)
+
+The trial requested the preceding slot by desired presentation time when
+it was at least 5 ms ahead, would fill a hole, and followed the previous
+reservation. It made those requests 356 and 158 times in the two trimmed
+runs. Neither run improved on the corresponding baseline. The trial also
+produced a longer worst interval in its second run. The production scheduler
+keeps the deadline checks. SpringBoard and the GPU host kept their PIDs and
+the Android crash buffer stayed empty in all four runs. Future scheduling
+changes need measurements against the advertised latch deadline as well as
+the time at which the buffer would appear on the display.
+
 ### Guest swap through Android presentation on Vivo
 
 Two short runs on an instrumented version 281 traced sustained Home Screen
