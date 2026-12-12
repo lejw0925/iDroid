@@ -1279,7 +1279,8 @@ Open App Library and run `gpu/perf/drag.sh library 14` to repeat the
 workload. The test uses guest touch coordinates because the Android swipe
 sequence could go back to the Home Screen during a run. The first full
 GPU host samples in the cool-start run already reported 60–64 frames per
-second. The three runs ended at Android thermal status 3, 4, and 3.
+second. Android's GPU sensor reported thermal severity 3, 4, and 3 at the
+end of the three runs.
 
 In the first two runs the GPU host delivered a median of 61.4 and 63.4 frames
 per second, with zero reported display drops or release waits across the
@@ -1291,8 +1292,41 @@ the 120 Hz display rate. On the same APK, a separate Home Screen run presented
 A separate App Library trace measured 377 Vulkan submissions that included
 full-screen work. Their median GPU timestamp span was 13.1 ms, with every
 sample at or above the 8.33 ms cycle budget. The submissions included
-1170×2532, 1216×2560, and 152×322 render passes. These times cover whole
-submissions. Individual pass timing is needed to find the largest cost.
+1170×2532, 1216×2560, and 152×322 render passes.
+
+### App Library render-pass timings
+
+A diagnostic APK replaced only `libreims_vgpu.so` and recorded Vulkan
+timestamps around render passes and compute dispatches. Four five-pair
+captures alternated in Home Screen, App Library, App Library, Home Screen
+order. Screenshots recorded the visible workload. Some icons were still
+loading in the first Home Screen and first App Library captures. The last
+Home Screen run began on the second page and its leftward gesture also
+touched the App Library transition. GPU thermal severity was 0 at every
+start and end. GPU temperature ranged from 60.6–64.7 °C at the start to
+74.2–83.2 °C at the end. The GPU host and guest processes stayed up and the
+Android crash log was empty. The original signed APK was reinstalled and
+its hash verified afterward.
+
+| Capture | Display-producing guest submissions | Median GPU span | Spans at or above 8.33 ms | Most common render-pass count |
+| --- | ---: | ---: | ---: | ---: |
+| Home Screen 1 | 610 | 4.4 ms | 10 | 1 |
+| App Library 1 | 414 | 10.3 ms | 411 | 16 |
+| App Library 2 | 428 | 10.3 ms | 425 | 16 |
+| Home Screen 2 | 432 | 7.55 ms | 136 | 13 |
+
+The whole-submission table uses the GPU host's printed duration for
+backboardd submissions containing a display-sized pass and a shared-event
+signal. For individual timings, the GPU trace linked each guest queue and
+sequence to its Vulkan command buffers and required their render-pass sizes
+to match the draw log. After trimming 0.5 seconds from each end of the
+matched window, this retained 159 and 236 App Library submissions from the
+two captures. The most common matched sequence in each capture had 16
+render passes. Its 150×320 background downsample took a median 2.38 ms and
+2.18 ms respectively, and its longest 1170×2532 render pass took 2.26 ms and
+2.29 ms. The next 152×322 blur pass took 0.15 ms and 0.18 ms. The
+downsample pass samples a 1216×2560 attachment. Its elapsed GPU time
+includes work at the pass boundaries.
 
 ## Display layer updates
 

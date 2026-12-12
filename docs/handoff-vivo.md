@@ -86,6 +86,8 @@ The real-device GPU tests covered triangle, compute, IOSurface readback, framebu
 
 On version 283, three App Library runs presented 61.4–63.6 FPS for 17.5 seconds each. Their P95 was 25.0 ms and their longest intervals ranged from 58.2 to 69.3 ms. The Android display reported 120 Hz throughout the third run. The compositor was already submitting about 60–66 frames per second, and the first two runs reported zero GPU host display drops or release waits in every full sample. A separate Vulkan trace measured a 13.1 ms median across submissions with full-screen passes. See the [App Library capture](gpu/mali-g925.md#app-library-vertical-scrolling).
 
+In a short diagnostic comparison at GPU thermal severity 0, App Library GPU submissions had a 10.3 ms median in both runs. The common 16-pass workload spent 2.18–2.38 ms in the background downsample and 2.26–2.29 ms in its longest full-screen pass. The signed 283 APK was restored and verified. See the [individual pass captures](gpu/mali-g925.md#app-library-render-pass-timings).
+
 Version 283 presented 115.1 FPS over 23.5 seconds on the Home Screen and 114.2 FPS over 17.0 seconds in Settings. Five Android background and foreground cycles resumed presenting and retained the asynchronous release-fence path on Android 15. The smoke test produced an empty Android crash log and retained the guest and GPU host processes.
 
 The Android camera bridge now copies 0° and 180° NV12 frames using ARM64 NEON. An ARM64 probe compared 1,058 outputs against a scalar reference, including rows that ended at a guard page. Two runs per build on the Vivo measured these median copy times.
@@ -179,7 +181,7 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 
 ## Next experiments
 
-1. Time individual Vulkan render passes during App Library scrolling and compare the large passes against a Home Screen capture at similar starting temperatures.
+1. Isolate the App Library background downsample that reads the 1216×2560 attachment. Compare pass-boundary and shader time before changing the translated Vulkan path.
 2. Match late Settings guest submissions to the foreground guest's first transaction and the compositor wakeup. Confirm the displayed screen at the start of longer captures.
 3. Check how the renderer can identify Memoryless attachments whose pixels are never needed after a Vulkan pass ends. Test store elision using those lifetimes on the Vivo compositor. The standalone benchmark showed similar timings with ordinary and lazy allocations when stores were discarded.
 4. Characterize the camera's `R10Unorm_PACKED` attachment writes with a pixel readback before adding a Vulkan mapping. Track the separate compute pipeline refusals from the camera boot log.
