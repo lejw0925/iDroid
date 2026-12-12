@@ -1446,6 +1446,60 @@ state test, and the fwprep Go tests passed. The GPU library, helper, host,
 kernel, and APK built on Linux. The unchanged guest GPU bundle and older
 camera and installer binaries were reused.
 
+### After merging upstream through c53c65e
+
+Signed APK 288 uses the rebuilt Android kernel, GPU library, compile helper,
+GPU host and app with the existing iOS volume and vendor Mali driver. The
+upstream changes add XR10 mask blending and a bounded cache for refused
+pipeline creates. The GPU patch series keeps the local copied-memory bitmap
+and display fence handling. XR10 is exported as patch 0034 after the existing
+series, with `SEMANTICS_VERSION` advanced from 2433 to 2434. Both source trees
+match their exported patch series.
+
+| Build and workload | Duration | Presented FPS | P95 interval | Longest interval | GPU temperature |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 287 App Library | 17.5 s | 61.3 | 25.0 ms | 83.2 ms | 57.7 to 92.8 °C |
+| 288 App Library | 17.7 s | 60.6 | 25.0 ms | 91.5 ms | 46.5 to 67.2 °C |
+| 288 Home Screen | 19.2 s | 114.2 | 8.5 ms | 99.9 ms | 47.2 to 68.1 °C |
+
+The captures use `gpu/perf/drag.sh library 14` and `home 18`. The display
+reported 120 Hz. No capture had an interval of 100 ms or longer. The GPU host
+reported zero display drops and waits for release in the full scrolling
+samples. The 287 run ended at GPU thermal severity 4. Both 288 runs stayed
+at severity 0. These single captures at different temperatures show no
+established App Library performance improvement. The 120 FPS target remains
+open. Android still refused the GPU host's performance hint session.
+
+Triangle and compute readback passed. Two rounds of 1170×2532 three-attachment
+framebuffer fetch each reported zero wrong pixels out of 2,962,440. Three
+surface contexts closed and released their blocks. Eight triangle stress
+iterations exited successfully, and all nine contexts closed, including
+the context killed during execution. The compositor, SpringBoard and GPU
+host retained their PIDs across Android Home and reentry. The Android crash
+buffer contained no entries during the APK 288 checks.
+
+Two upstream XR10 runtime tests passed on Mali-G925, checking multiplication
+and source-over blending at color attachments 0 and 2. The device lacks
+`VK_LAYER_KHRONOS_validation`, so these tests used their explicit
+`METAL2VULKAN_TEST_UNVALIDATED=1` mode. Their pixel readbacks passed and their
+drop counters returned to zero. Validation-layer checking remains unverified.
+The fixtures were assembled with host LLVM before running on the device.
+All 16 copied-memory tests passed serially. The host tests, fwprep Go tests,
+Java torch test and boot-statistics test passed. The guest GPU bundle has
+no source or wire-interface changes relative to APK 284 and was reused,
+along with existing guest audio, camera, DNS and installer binaries. The
+guest camera source and DNS follow-up still need standard iOS SDK builds.
+
+The fresh guest DNS probe resolved Baidu and Bing with both `AF_INET` and
+`AF_UNSPEC`. Weather still failed its local request signature with
+`AMSFairPlayGetHardwareInfo` error `-42184` and `AMSErrorDomain` code 12.
+Saved Beijing, Shanghai and Chongqing locations then failed their dataset
+requests. The root cause below that hardware-information error remains
+unresolved. See the [handoff](../handoff-vivo.md#last-measured-state).
+
+Local logs, APKs and captures are under `work/vivo/upstream-c53c65e/`, with
+the Weather trace under `work/vivo/weather/trace-288.log`.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

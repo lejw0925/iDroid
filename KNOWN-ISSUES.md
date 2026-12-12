@@ -41,6 +41,12 @@ Still open in v0.5 and on `main`:
   connection whatever these show (#96): try a page in Safari. iOS has no cellular modem; showing
   Android's Wi-Fi in iOS is #235.
 - **No network in some apps, or in all of iOS**: #210.
+- **Weather shows `--` for saved cities.** On the Vivo test build with DNS PR #651,
+  Weather's local request signing fails with `AMSFairPlayGetHardwareInfo` error `-42184`
+  and `AMSErrorDomain` code 12, reporting `Mescal Failed Failed to fetch hardware info`.
+  Beijing, Shanghai and Chongqing then fail to load their available datasets. The guest
+  DNS probe succeeds. Android location forwarding also remains unimplemented in this
+  build. The upstream Weather report is [#576](https://github.com/tiann/iDroid/issues/576).
 - **Photos draws a photo black at full size** (its thumbnail draws): #193.
 - **A large Unity game (星布谷地, `PetitPlanet`) opens, shows its notice and logs in, then cannot
   download its data.** Its download is libcurl's `getaddrinfo()`, which #210 breaks; the game's own
