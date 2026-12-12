@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-12. Vivo test APK 282 is installed and booted the existing iOS volume with the Mali Vulkan driver and cooperative imageblock initialization.
+Updated 2026-12-12. The Vivo is running test APK 282 with the IOSurface row-layout fix. It booted the existing iOS volume with the Mali Vulkan driver and cooperative imageblock initialization.
 
 ## Objective
 
@@ -84,6 +84,10 @@ The real-device GPU tests covered triangle, compute, IOSurface readback, framebu
 
 ## Last measured state
 
+The IOSurface fix accepts the explicit allocation sizes used by `cameracaptured`. The 514×514 RGBA and 360×1 A008 surfaces end at the last pixel of their final row. The previous kernel rejected both. A signed guest probe on the Vivo created both surfaces with the fixed kernel and wrote and read the last byte. The associated allocation refusals disappeared from the boot log. The installed build presented 114.8 FPS over 58.6 seconds of Home Screen swipes, with an 8.5 ms P95 interval and a 99.9 ms interval at the start of the capture. The Android crash log was empty, and the GPU host, SpringBoard, and camera daemon kept their PIDs. The fixed kernel also passed the existing tiled surface test and the triangle, compute, IOSurface, and three-attachment 1170×2532 framebuffer-fetch readbacks. The GPU log still refused several camera pipelines, including the `R10Unorm_PACKED` render target.
+
+The Vulkan render-pass cache experiment measured 114.4–114.6 FPS across four interleaved Home Screen runs and was left out of the release. The associated GPU test repair restored compilation and passed the viewport, layered rendering, attachment readback, and render-pass tests under Vulkan validation. See the [render-pass cache comparison](gpu/mali-g925.md#reusing-render-pass-objects-for-interrupted-encoders).
+
 Version 282 presented 115.6 FPS over 117.2 seconds of Home Screen swipes, with an 8.5 ms P95 and a 99.8 ms longest interval. The fresh 281 comparison presented 113.8 FPS over 117.4 seconds. Version 282 kept the same SpringBoard and GPU host PIDs, produced an empty Android crash log, and passed the on-device triangle, compute, IOSurface and framebuffer-fetch readbacks. See the [presentation comparison and regression checks](gpu/mali-g925.md#presentation-on-the-vivo-test-apk).
 
 Reversing the APK order gave 115.6 FPS on 282 and 113.4 FPS on 281. Intervals of at least 24 ms fell from 147 to 10. Both 282 desktop captures had their longest intervals at the start of the latency history. Settings on 282 ranged from 111.0 to 115.2 FPS across two runs.
@@ -158,7 +162,8 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 
 1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
 2. Check how the renderer can identify Memoryless attachments whose pixels are never needed after a Vulkan pass ends. Test store elision using those lifetimes on the Vivo compositor. The standalone benchmark showed similar timings with ordinary and lazy allocations when stores were discarded.
-3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
+3. Characterize the camera's `R10Unorm_PACKED` attachment writes with a pixel readback before adding a Vulkan mapping. Track the separate compute pipeline refusals from the camera boot log.
+4. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing
 
@@ -179,7 +184,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The installed Vivo test APK is local at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. Both carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
+The installed Vivo test APK is local at `work/vivo/render-pass-cache-f68dade/iosurface-fixed.apk` with SHA-256 `83ea93ce50bfce564f3f859c3ef5b84b20cedb1a9db4896a6bda2570311f510b`. It changes only `libikernel.so` among the installed APK contents. The 282 baseline is at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. These builds carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
 
 ## GitHub handoff checklist
 

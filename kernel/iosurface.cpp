@@ -124,15 +124,19 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
                  uint64_t& stride, uint64_t& size) {
   const uint64_t columns = width / ew + (width % ew != 0);
   const uint64_t rows = height / eh + (height % eh != 0);
+  uint64_t row_bytes;
+  if (__builtin_mul_overflow(columns, bytes, &row_bytes)) return false;
   if (!stride) {
-    uint64_t row_bytes;
-    if (__builtin_mul_overflow(columns, bytes, &row_bytes) || row_bytes > UINT64_MAX - 63) return false;
+    if (row_bytes > UINT64_MAX - 63) return false;
     stride = align(row_bytes, 64);
   }
-  uint64_t extent;
-  if (__builtin_mul_overflow(rows, stride, &extent)) return false;
-  if (!size) size = extent;
-  return extent <= size;
+  if (stride < row_bytes) return false;
+  if (!size) return !__builtin_mul_overflow(rows, stride, &size);
+  if (!rows) return true;
+  // An explicit size can end at the last pixel, before the last row's padding.
+  uint64_t preceding;
+  return !__builtin_mul_overflow(rows - 1, stride, &preceding) &&
+         preceding <= size && row_bytes <= size - preceding;
 }
 
 // Fills in what the creator left out, the way IOSurface derives it.

@@ -44,6 +44,19 @@ int main(void) {
       CFRelease(surface);
       if (!correct) { printf("unexpected pixel layout %08x\n", format.unsignedIntValue); return 1; }
     }
+    // The camera daemon supplies a stride with padding and allocates only through the last pixel.
+    NSDictionary *compact = @{
+      (id)kIOSurfaceWidth: @514, (id)kIOSurfaceHeight: @514,
+      (id)kIOSurfacePixelFormat: @((uint32_t)'RGBA'),
+      (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfaceBytesPerRow: @2080,
+      (id)kIOSurfaceAllocSize: @(513 * 2080 + 514 * 4)
+    };
+    surface = IOSurfaceCreate((__bridge CFDictionaryRef)compact);
+    if (!surface) { puts("could not create surface with a compact final row"); return 1; }
+    BOOL compactOK = IOSurfaceGetBytesPerRow(surface) == 2080 &&
+                     IOSurfaceGetAllocSize(surface) >= 513 * 2080 + 514 * 4;
+    CFRelease(surface);
+    if (!compactOK) { puts("unexpected layout for a compact final row"); return 1; }
     puts("done");
     return 0;
   }
