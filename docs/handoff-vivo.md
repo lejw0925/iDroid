@@ -13,7 +13,7 @@ The objective is still open. The sustained measurements so far fall short of 120
 - Device V2419A, Vivo X200 Pro mini, Android 15, MT6991, Mali-G925-Immortalis MC12, vendor Vulkan r49p1.
 - Guest firmware iOS 27.2.1, build 24B156, device identifier iPhone14,7.
 - The prepared firmware archive was exported with root to `/data/local/tmp/idroid-firmware-backup/24B156-prepared.tar` on the Vivo. The last verified size was 22,601,470,464 bytes and the mode was 0600.
-- The archive passed its SHA-256 check and extracted into a fresh app-owned directory on the Vivo. An independent ikernel using the restored root loaded dyld and libSystem and ran the signed `hello` guest to exit 0. The active installation stayed in use and the test directory was removed. A full SpringBoard boot from the restored copy remains unverified.
+- The archive passed its SHA-256 check and extracted into a fresh app-owned directory on the Vivo. It ran the signed `hello` guest to exit 0. It also booted SpringBoard with Vulkan compositing after restoring the 8-bit framebuffer preference. Screenshots confirmed loaded icons, a swipe to the second Home Screen page, and the Settings screen. The active installation stayed in use throughout.
 - Firmware binaries, shared caches, device trees, and extracted Apple material must stay off GitHub. Restore the archive to a replacement device only after checking its hash and available storage.
 
 The tested archive contains `root/`, `firmware/`, and `disks/`. For a
@@ -25,6 +25,31 @@ files. From that same app account, run the development ikernel with
 Put the built and signed `build/guest/hello` at
 `STAGE/root/usr/local/bin/restore-hello` first. Use an absolute path for
 `STAGE` and create its `run` directory before launching ikernel.
+
+For a graphical check, the tested archive needs the iDroid-managed preference
+`CAEnableDeepFramebuffer = false` in
+`root/private/var/Managed Preferences/mobile/.GlobalPreferences.plist`.
+The archived directory lacks that file. Without it, backboardd selected a
+1170×2532 two-plane framebuffer that the panel link rejected. A normal APK
+boot installs the preference through `GuestFiles.install`. The independent
+test copied it from the installed volume to the staged volume as the app
+user before booting. The Vivo also has a companion archive at
+`/data/local/tmp/idroid-firmware-backup/24B156-vivo-boot-preference.tar`
+with a `.sha256` file. Both archives can be extracted into the same
+staging directory. The companion archive was verified against the tested
+preference and contains that one file. See [GuestFiles.java](../app/src/dev/idroid/panel/GuestFiles.java).
+
+The graphical test ran the installed `libgpuhost.so` with its own working
+directory and abstract socket, then ran the installed `libikernel.so` with
+`--root STAGE/root --scratch STAGE/run --panel-port 27252`, the APK's Core
+Animation options, and `/sbin/launchd`. It used `adb forward tcp:27252 tcp:27252`
+and `IDROID_PANEL_PORT=27252 tools/panel.py` for touch and screenshots. The
+GPU host log confirmed backboardd executing Vulkan command buffers. The
+Android crash buffer was empty for that run. The guest log later recorded
+one `logd` breakpoint. The archive's launchd cache differs from the current
+installation's cache.
+This check covers basic GUI startup and interaction on the Vivo with the 282
+APK binaries. See [the app's GPU options](../app/src/dev/idroid/panel/Gpu.java).
 
 ## Delivered code
 
@@ -79,6 +104,8 @@ Twenty follow-up swipes verified the loaded Home Screen icons and used only comp
 
 One five-swipe run with Memoryless scratch attachment stores disabled measured a 5.77 ms median for the final pass during early GPU waits, compared with 6.08 ms in the baseline. Both runs still had a gap of at least 24 ms per swipe. The framebuffer-fetch readback passed, and one attempt with discard enabled stayed at the Apple logo. The installed build uses the original store operations. See the [scratch attachment experiment](gpu/mali-g925.md#discarding-pass-local-colour-attachments-on-mali).
 
+An interleaved standalone Vulkan benchmark measured a 0.473 ms median for ordinary and lazily allocated attachments with `DONT_CARE`, compared with 0.845 ms for ordinary attachments with `STORE`. Every mode produced identical output in all four runs. The test used two Vulkan subpasses and covers GPU execution only. See the [allocation and interruption comparison](gpu/mali-g925.md#transient-lazy-allocation-with-interleaved-vulkan-timing).
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -130,7 +157,7 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 ## Next experiments
 
 1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
-2. Measure transient scratch attachments in an isolated Vulkan replay before changing their allocation in the runtime. Preserve attachment loads and draw order. Verify identical colour output with a render interruption as well as a single pass. The Vivo driver's available counters measure whole-GPU load.
+2. Check how the renderer can identify Memoryless attachments whose pixels are never needed after a Vulkan pass ends. Test store elision using those lifetimes on the Vivo compositor. The standalone benchmark showed similar timings with ordinary and lazy allocations when stores were discarded.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing

@@ -1156,11 +1156,41 @@ rounds with Private scratch attachments. The log verified that the
 discard setting reached only the Memoryless test case. The installed APK
 was restored to the original signed 282 package.
 
-The test leaves two questions open. An encoder that interrupts and reloads
-its rendering still needs its scratch pixels, so general use requires
-preserving them or proving the encoder completes in a single Vulkan pass.
-The small timing sample also leaves the effect of marking images
-`TRANSIENT_ATTACHMENT` and allocating them lazily unmeasured on Vivo.
+An encoder that interrupts and reloads its rendering still needs its scratch
+pixels. General use requires preserving them or proving the encoder
+completes in a single Vulkan pass.
+
+#### Transient lazy allocation with interleaved Vulkan timing
+
+A standalone Vulkan benchmark on the Vivo rendered at 1170×2532. A seed
+draw wrote RGBA16Float and R32Float scratch attachments. A second subpass
+read them and drew 60 alpha-blended triangles within 20 icon-sized scissor
+rectangles. The fourth mode ended the first pass with `STORE` and opened
+another pass with `LOAD` for the same scratch pixels. The other modes kept
+both subpasses within one render pass. The benchmark used synthetic shaders
+and two subpasses. The 282 Home Screen uses framebuffer fetch within one
+subpass for its full-screen compositor pass.
+
+After 12 warmup submissions per mode, each run interleaved six timed
+submissions per mode and rotated the order so each mode occupied each
+position equally. The table combines four runs with 72 samples per mode
+per run. Vulkan timestamps covered the render passes and the dependency
+between passes in the interrupted mode. The output transfer occurred after
+the second timestamp.
+
+| Scratch attachment mode | Combined median | P95 | Range of run medians |
+| --- | ---: | ---: | ---: |
+| Ordinary allocation, `STORE` | 0.845 ms | 1.603 ms | 0.550–1.172 ms |
+| Ordinary allocation, `DONT_CARE` | 0.473 ms | 1.732 ms | 0.381–0.881 ms |
+| `TRANSIENT_ATTACHMENT`, lazy allocation, `DONT_CARE` | 0.473 ms | 1.756 ms | 0.379–0.880 ms |
+| Ordinary allocation, split passes with `STORE` and `LOAD` | 0.787 ms | 1.316 ms | 0.570–0.818 ms |
+
+All 16 framebuffer comparisons matched byte for byte. The median fell when
+the unbroken pass omitted the scratch stores. With stores omitted, lazy and
+ordinary allocation gave the same combined median and their medians stayed
+within 0.010 ms in each run. The P95 was higher in both discard modes than
+in the ordinary store mode. A runtime change still needs to account for
+encoder interruptions and be measured on the translated Home Screen pass.
 
 ## Display layer updates
 
