@@ -22,7 +22,7 @@ Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  crates/metal2vulkan-runtime/README.md         | 27 +++++++---
  crates/metal2vulkan-runtime/src/floor.rs      | 16 ++++--
- .../metal2vulkan-runtime/src/tests/floor.rs   | 41 +++++++++++----
+ .../metal2vulkan-runtime/src/tests/floor.rs   | 42 +++++++++++----
  .../src/tests/viewports.rs                    | 31 +++++++++++
  .../profiles/runtime-floor.json               |  3 +-
  .../platform/enables/opened_chains.txt        |  4 +-
@@ -31,10 +31,10 @@ Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
  .../src/tests/engine_target_indices.rs        | 28 ++++++++--
  crates/metal2vulkan/tests/golden_hashes.tsv   | 52 +++++++++----------
  .../regen_device_profiles.py                  |  2 +-
- 11 files changed, 173 insertions(+), 65 deletions(-)
+ 11 files changed, 174 insertions(+), 65 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 5f7d0679983bd6447dce7fdf873613f0ead4f457..1d7fb6394d900c146b446f4507287626ccb5e866 100644
+index 6717e6313b7dc7ce237a38081e0a6cfa1a68c059..4e2cc60795fcf9135721afdd0b4e8fbb4b372b5c 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
 @@ -5976,12 +5976,13 @@ cache is answered compile-required on both.
@@ -57,7 +57,7 @@ index 5f7d0679983bd6447dce7fdf873613f0ead4f457..1d7fb6394d900c146b446f4507287626
  - A draw may read an attachment of its own pass through a texture, as Metal reads a render
    target (Floor, Attachment reads): through the attachment feedback loop where the device has it,
    else through a copy. The texture reaches the
-@@ -7217,7 +7218,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -7218,7 +7219,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
  | `depthClamp` | `VkPhysicalDeviceFeatures` | the depth clip mode `Clamp` (`set_depth_clip_mode`), a pipeline's depth clamp, the device's own; Vulkan 1.4 and Roadmap 2022 require it |
  | `tessellationShader` | `VkPhysicalDeviceFeatures` | a post-tessellation vertex function's patches, drawn through the device's tessellator |
  | `shaderOutputLayer` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[render_target_array_index]]`, stored to `Layer` in every pass; every venue's driver reports it (RADV on the 780M, the RX 550 and the RX 7900 XTX, NVIDIA's on the RTX 3090 and RTX 2080, lavapipe, KosmicKrisp on the M3 Max, and the UHD 630's Windows driver, a Vulkan 1.3 device) |
@@ -65,9 +65,9 @@ index 5f7d0679983bd6447dce7fdf873613f0ead4f457..1d7fb6394d900c146b446f4507287626
  | `largePoints` | `VkPhysicalDeviceFeatures` | a draw of points at the `[[point_size]]` its vertex function writes, up to the device's `pointSizeRange`; without it a device draws only points of size 1.0; Vulkan 1.4 and Roadmap 2022 require it |
  | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment function's second output for colour attachment 0 (`[[color(0), index(1)]]`) as the blend's second source (`Source1Color`, `Source1Alpha` and their complements) |
  | `sampleRateShading` | `VkPhysicalDeviceFeatures` | a fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, run once per covered sample as Metal runs it; Vulkan 1.4 requires it |
-@@ -7347,6 +7347,19 @@ state; elsewhere it refuses the state at creation, an `Error::Translation` namin
+@@ -7346,6 +7346,19 @@ it and the encoder accepts up to 16 viewports and scissors; elsewhere `set_viewp
  |---|---|---|
- | `alphaToOne` | `VkPhysicalDeviceFeatures` | a render pipeline's `alphaToOneEnabled`, each sample's alpha 1 after the coverage is taken |
+ | `multiViewport` | `VkPhysicalDeviceFeatures` | several viewports and scissor rectangles (`set_viewports`, `set_scissor_rects`) |
  
 +### Viewport index
 +
@@ -82,28 +82,28 @@ index 5f7d0679983bd6447dce7fdf873613f0ead4f457..1d7fb6394d900c146b446f4507287626
 +|---|---|---|
 +| `shaderOutputViewportIndex` | `VkPhysicalDeviceVulkan12Features` | a vertex function's `[[viewport_array_index]]`, stored to `ViewportIndex` |
 +
- ### Quad control
+ ### Vertex pipeline stores
  
- A fragment function whose group operations read, combine or count other lanes has one form: its
+ A vertex or post-tessellation vertex function's writes and atomics on device memory have one form,
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index ae9318f9e8e83500f72c61da3aef68cc252fc3a3..88be1a01df5d6f2c5a4cbf7b94b807a3846ce247 100644
+index 07c04c5b7f4ff35115146cf667d2578f5cbe509e..5847c324f26a2dd388bf8ff0c55621b0806aaca8 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -699,10 +699,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -697,10 +697,7 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // output (written 0 for an index at or past the pass's length), in every pass. Every venue's
      // driver reports it.
      feature!(vulkan12.shader_output_layer => ShaderOutputLayer),
 -    // A vertex function's `[[viewport_array_index]]`: one form, its `ViewportIndex` output
 -    // (written 0 for an index at or past the encoder's viewport count). Every venue's driver
--    // reports it; the several viewports and scissors it indexes are [`VIEWPORTS`]'s.
+-    // reports it.
 -    feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex),
 +    // A vertex function's `[[viewport_array_index]]` needs `shaderOutputViewportIndex`: VIEWPORT_INDEX.
      // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
      // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
      // of every device.
-@@ -844,6 +841,15 @@ pub(crate) const PATCH_POINT_SIZE: &[Feature] = &[feature!(
-     core.shader_tessellation_and_geometry_point_size => ShaderTessellationAndGeometryPointSize
- )];
+@@ -874,6 +871,15 @@ pub(crate) const TESS_POINT_SIZES: &[Feature] = &[feature!(
+ /// second form.
+ pub(crate) const MULTI_VIEWPORTS: &[Feature] = &[feature!(core.multi_viewport => MultiViewport)];
  
 +/// The feature device creation enables where the device reports it, for a vertex function's
 +/// `[[viewport_array_index]]`, which the translator builds in one form, its `ViewportIndex` output
@@ -115,38 +115,37 @@ index ae9318f9e8e83500f72c61da3aef68cc252fc3a3..88be1a01df5d6f2c5a4cbf7b94b807a3
 +    &[feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex)];
 +
  /// The feature device creation enables where the device reports it, for a vertex or
- /// post-tessellation vertex function that writes and atomically updates device memory, as
- /// Metal's may, which the translator refuses on a device without it
-@@ -998,6 +1004,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
-     ALPHA_TO_ONE,
-     CLIP_DISTANCE,
-     PATCH_POINT_SIZE,
+ /// post-tessellation vertex function's writes and atomics on device memory, which the translator
+ /// refuses on a device without it (`Feature::StageStoresAndAtomics`). No answer chooses a second
+@@ -1007,6 +1013,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
+     CLIP_DISTANCES,
+     TESS_POINT_SIZES,
+     MULTI_VIEWPORTS,
 +    VIEWPORT_INDEX,
      VERTEX_STORES,
-     VIEWPORTS,
-     ROBUST_IMAGES,
-@@ -1654,6 +1661,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
-         .chain(ALPHA_TO_ONE)
-         .chain(CLIP_DISTANCE)
-         .chain(PATCH_POINT_SIZE)
+     QUAD_CONTROL,
+     PIXEL_INTERLOCK,
+@@ -1656,6 +1663,7 @@ pub(crate) fn decide_under(device: &Queried, small: bool) -> Result<Capabilities
+         .chain(CLIP_DISTANCES)
+         .chain(TESS_POINT_SIZES)
+         .chain(MULTI_VIEWPORTS)
 +        .chain(VIEWPORT_INDEX)
          .chain(VERTEX_STORES)
-         .chain(VIEWPORTS)
          .chain(QUAD_CONTROL)
+         .chain(PIXEL_INTERLOCK)
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f0c64457e 100644
+index db8463d2221b323fdd7579a629e073d66c2cdf01..1821a887a1c43a5bd033c91f8b97c31a94328d4b 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -13,7 +13,7 @@ use crate::floor::{
-     OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PATCH_POINT_SIZE,
-     PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY,
-     QUAD_CONTROL, REQUIRED, RING_MEMORY, ROBUSTNESS2, ROBUST_IMAGES, SHARED_MEMORY, STEP_RATES,
--    TIMESTAMP_BITS, TIME_DOMAINS, VERSION, VERTEX_STORES, VIEWPORTS,
-+    TIMESTAMP_BITS, TIME_DOMAINS, VERSION, VERTEX_STORES, VIEWPORTS, VIEWPORT_INDEX,
+@@ -14,6 +14,7 @@ use crate::floor::{
+     OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY,
+     PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY,
+     STEP_RATES, TESS_POINT_SIZES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION, VERTEX_STORES,
++    VIEWPORT_INDEX,
  };
  use ash::vk;
  use std::collections::BTreeSet;
-@@ -91,7 +91,6 @@ pub(super) fn at_the_floor() -> Queried {
+@@ -91,7 +92,6 @@ pub(super) fn at_the_floor() -> Queried {
      features.core.depth_clamp = vk::TRUE;
      features.core.large_points = vk::TRUE;
      features.vulkan12.shader_output_layer = vk::TRUE;
@@ -154,15 +153,15 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
      features.core.shader_int16 = vk::TRUE;
      features.vulkan12.shader_int8 = vk::TRUE;
      features.vulkan11.storage_buffer16_bit_access = vk::TRUE;
-@@ -454,6 +453,7 @@ fn a_device_at_the_floor_is_above_it() {
-         .chain(CLIP_DISTANCE)
-         .chain(PATCH_POINT_SIZE)
-         .chain(VIEWPORTS)
+@@ -445,6 +445,7 @@ fn a_device_at_the_floor_is_above_it() {
+         .chain(CLIP_DISTANCES)
+         .chain(TESS_POINT_SIZES)
+         .chain(MULTI_VIEWPORTS)
 +        .chain(VIEWPORT_INDEX)
          .chain(VERTEX_STORES)
          .chain(QUAD_CONTROL)
          .chain(PIXEL_INTERLOCK)
-@@ -463,7 +463,6 @@ fn a_device_at_the_floor_is_above_it() {
+@@ -454,7 +455,6 @@ fn a_device_at_the_floor_is_above_it() {
      }
      assert_eq!(enabled.core.geometry_shader, vk::FALSE);
      assert_eq!(enabled.vulkan11.storage_input_output16, vk::FALSE);
@@ -170,16 +169,16 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
      assert_eq!(enabled.vulkan12.shader_output_layer, vk::TRUE);
      assert_eq!(enabled.vulkan13.robust_image_access, vk::TRUE);
      assert_eq!(enabled.core.independent_blend, vk::TRUE);
-@@ -492,7 +491,7 @@ fn each_missing_feature_is_named() {
-     const V13: &str = "VkPhysicalDeviceVulkan13Features";
+@@ -522,7 +522,7 @@ fn each_missing_feature_is_named() {
      const CORE: &str = "VkPhysicalDeviceFeatures";
+     const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
      type Clear = fn(&mut Features);
--    let cases: [(Clear, Missing); 61] = [
-+    let cases: [(Clear, Missing); 60] = [
+-    let cases: [(Clear, Missing); 62] = [
++    let cases: [(Clear, Missing); 61] = [
          (
              |f| f.vulkan12.buffer_device_address = vk::FALSE,
              feature(V12, "bufferDeviceAddress"),
-@@ -746,10 +745,6 @@ fn each_missing_feature_is_named() {
+@@ -780,10 +780,6 @@ fn each_missing_feature_is_named() {
              |f| f.vulkan12.shader_output_layer = vk::FALSE,
              feature(V12, "shaderOutputLayer"),
          ),
@@ -190,7 +189,7 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
          (
              |f| f.core.large_points = vk::FALSE,
              feature(CORE, "largePoints"),
-@@ -1594,6 +1589,23 @@ fn the_fill_mode_feature_is_enabled_where_reported() {
+@@ -1625,6 +1621,23 @@ fn the_fill_mode_feature_is_enabled_where_reported() {
          .contains(&VkFeature::FillModeNonSolid));
  }
  
@@ -214,9 +213,9 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
  /// A device without `alphaToOne` is above the floor, and neither it nor the translator's
  /// description is given the feature, so the translator refuses `alphaToOneEnabled` there
  /// (`Feature::AlphaToOne`); a device that reports it is given it, and the translator sees it.
-@@ -2299,6 +2311,10 @@ fn the_readme_states_the_floor() {
-             ["Patch-point-size feature", "Structure", "Used for"],
-             PATCH_POINT_SIZE,
+@@ -2248,6 +2261,10 @@ fn the_readme_states_the_floor() {
+             ["Multi-viewport feature", "Structure", "Used for"],
+             MULTI_VIEWPORTS,
          ),
 +        (
 +            ["Viewport-index feature", "Structure", "Used for"],
@@ -225,16 +224,17 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
          (
              ["Vertex-store feature", "Structure", "Used for"],
              VERTEX_STORES,
-@@ -2776,7 +2792,7 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_above_the_floor_without_th
+@@ -2716,15 +2733,15 @@ fn a_device_that_does_not_calibrate_the_host_clock_is_above_the_floor_without_th
  }
  
- /// Each of the optional stage and viewport features (`CLIP_DISTANCE`, `PATCH_POINT_SIZE`,
--/// `VIEWPORTS`, `VERTEX_STORES`) is omitted at the floor and enabled (and forwarded to the
-+/// `VIEWPORTS`, `VIEWPORT_INDEX`, `VERTEX_STORES`) is omitted at the floor and enabled (and forwarded to the
- /// translator) when the device reports it.
+ /// Each of the optional stage and viewport features (`CLIP_DISTANCES`, `TESS_POINT_SIZES`,
+-/// `MULTI_VIEWPORTS`, `VERTEX_STORES`) is omitted at the floor and enabled (and forwarded to the
+-/// translator) when the device reports it.
++/// `MULTI_VIEWPORTS`, `VIEWPORT_INDEX`, `VERTEX_STORES`) is omitted at the floor and enabled (and
++/// forwarded to the translator) when the device reports it.
  #[test]
  fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
-@@ -2784,7 +2800,7 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
+     use crate::floor::shader_enables;
      use metal2vulkan::device::VkFeature;
  
      type Set = fn(&mut Features);
@@ -242,9 +242,9 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
 +    let cases: [(Set, &[crate::floor::Feature], VkFeature); 5] = [
          (
              |f| f.core.shader_clip_distance = vk::TRUE,
-             CLIP_DISTANCE,
-@@ -2800,6 +2816,11 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
-             VIEWPORTS,
+             CLIP_DISTANCES,
+@@ -2740,6 +2757,11 @@ fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
+             MULTI_VIEWPORTS,
              VkFeature::MultiViewport,
          ),
 +        (
@@ -256,7 +256,7 @@ index 57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb..23a9011863557b10b3c08f9d706c3f6f
              |f| f.core.vertex_pipeline_stores_and_atomics = vk::TRUE,
              VERTEX_STORES,
 diff --git a/crates/metal2vulkan-runtime/src/tests/viewports.rs b/crates/metal2vulkan-runtime/src/tests/viewports.rs
-index 476df2264d5f369a7327a7e6b89443ff255df645..800aa496bf691d6a36edeaefaf320da2a35c76c4 100644
+index 558fe312d035dacfa9bfa17e546d24f0272846fe..93da8e9b044726f4d904f4fec64ef47ab0ee6d6f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/viewports.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/viewports.rs
 @@ -20,6 +20,31 @@ mod on_device {
@@ -301,7 +301,7 @@ index 476df2264d5f369a7327a7e6b89443ff255df645..800aa496bf691d6a36edeaefaf320da2
              let state = state(name, &device, &d);
              let color = target(
                  &device,
-@@ -142,6 +170,9 @@ mod on_device {
+@@ -149,6 +177,9 @@ mod on_device {
          d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
          d.depth_format = Some(PixelFormat::Depth32Float);
          each_device("viewport_depths", |name, _, device| {
@@ -312,10 +312,10 @@ index 476df2264d5f369a7327a7e6b89443ff255df645..800aa496bf691d6a36edeaefaf320da2
              let color = target(
                  &device,
 diff --git a/crates/metal2vulkan-validation/profiles/runtime-floor.json b/crates/metal2vulkan-validation/profiles/runtime-floor.json
-index 7e71a5b87336ef81e40bce5c8d0045e136249afd..7cdd4da7b34bdb407014c3a955d719783a2dd45e 100644
+index b4afd9d3fdad82abccdfdfd92dff45ebd03fc8a5..08da2f0b9f2bddf0d3ff369795639c2f0b714937 100644
 --- a/crates/metal2vulkan-validation/profiles/runtime-floor.json
 +++ b/crates/metal2vulkan-validation/profiles/runtime-floor.json
-@@ -1175,8 +1175,7 @@
+@@ -1176,8 +1176,7 @@
            "shaderSubgroupExtendedTypes": true,
            "timelineSemaphore": true,
            "hostQueryReset": true,

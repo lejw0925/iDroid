@@ -24,11 +24,12 @@
 #include <ctime>
 #include <utility>
 
+#include "bsd_lock.h"
 #include "bsd_fd.h"
 #include "commpage.h"
 #include "hostlink.h"
 #include "iokit.h"
-#include "commpage.h"
+#include "torch.h"
 #include "darwin.h"
 #include "loader.h"
 #include "log.h"
@@ -237,6 +238,9 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     return host(hostlink::audio_open(lflags & O_CLOEXEC));
   }
   if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
+  if (!strcmp(host_path, torch::kDevice))
+    return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
+                                   (lflags & O_NONBLOCK) != 0));
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
@@ -253,6 +257,16 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out) {
     disk_stat(&st, raw, rdev);
     d::stat_from_linux(st, gp<d::stat64_>(out));
     gp<d::stat64_>(out)->rdev = static_cast<int32_t>(rdev);  // Darwin's already (iokit)
+    return Sys::ok();
+  }
+  if (r != 0 && errno == ENOENT && !strcmp(host_path, torch::kDevice)) {
+    memset(&st, 0, sizeof st);
+    st.st_mode = S_IFCHR | 0666;
+    st.st_nlink = 1;
+    st.st_ino = 0x3fe;
+    st.st_rdev = 0x0f01;
+    st.st_blksize = 4096;
+    d::stat_from_linux(st, gp<d::stat64_>(out));
     return Sys::ok();
   }
   if (r != 0) return Sys::fail(d::err(errno));
@@ -352,7 +366,17 @@ Sys do_fcntl(const uint64_t* a) {
       int r = fcntl(fd, F_GETFL);
       return r < 0 ? host(r) : Sys::ok(fcntl_flags_from_linux(r));
     }
-    case 4: return host(fcntl(fd, F_SETFL, d::open_flags_to_linux(static_cast<int>(arg)) & (O_NONBLOCK | O_APPEND)));
+    case 4: {
+      int cur = fcntl(fd, F_GETFL);
+      if (cur < 0) return host(cur);
+      int next = d::open_flags_to_linux(static_cast<int>(arg)) & (O_NONBLOCK | O_APPEND);
+      // Preserve Linux's O_DIRECT packet-mode flag on pipes (e.g. /dev/idroid-torch one-way opens).
+      if (cur & O_DIRECT) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) next |= O_DIRECT;
+      }
+      return host(fcntl(fd, F_SETFL, next));
+    }
     case 50:    // F_GETPATH
     case 102: { // F_GETPATH_NOFIRMLINK
       char guest[path::kMax];
@@ -381,48 +405,8 @@ Sys do_fcntl(const uint64_t* a) {
       return Sys::ok();
     case 7: case 8: case 9:      // F_GETLK, F_SETLK, F_SETLKW
     case 10: case 93:            // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
-    case 90: case 91: case 92: { // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
-      // Darwin's struct flock: start, len, pid, type (1 read, 2 unlock, 3 write), whence.
-      struct DFlock { int64_t start, len; int32_t pid; int16_t type, whence; } df;
-      if (!vm::range_in_guest(arg, sizeof df)) return Sys::fail(d::EFAULT_);
-      memcpy(&df, gp<uint8_t>(arg), sizeof df);
-      bool ofd = cmd >= 90;
-      struct flock64 lf {};
-      lf.l_type = df.type == 1 ? F_RDLCK : df.type == 3 ? F_WRLCK : F_UNLCK;
-      lf.l_whence = df.whence;
-      lf.l_start = df.start;
-      lf.l_len = df.len;
-      lf.l_pid = 0;
-      int lcmd = cmd == 7 ? F_GETLK64 : cmd == 8 ? F_SETLK64 : cmd == 9 ? F_SETLKW64
-               : cmd == 90 ? F_OFD_SETLK : cmd == 91 ? F_OFD_SETLKW : F_OFD_GETLK;
-      (void)ofd;
-      if (cmd == 10 || cmd == 93) {
-        // struct flocktimeout: the flock, then a timespec. Linux has no timed lock wait:
-        // try, and try again every 5 ms until the time is up.
-        struct { int64_t sec, nsec; } to;
-        if (!vm::range_in_guest(arg + sizeof df, sizeof to)) return Sys::fail(d::EFAULT_);
-        memcpy(&to, gp<uint8_t>(arg + sizeof df), sizeof to);
-        int64_t left_ms = to.sec * 1000 + to.nsec / 1000000;
-        lcmd = cmd == 10 ? F_SETLK64 : F_OFD_SETLK;
-        for (;;) {
-          if (fcntl(fd, lcmd, &lf) == 0) return Sys::ok();
-          if (errno != EAGAIN && errno != EACCES) return Sys::fail(d::err(errno));
-          if (left_ms <= 0) return Sys::fail(d::ETIMEDOUT_);
-          usleep(5000);
-          left_ms -= 5;
-        }
-      }
-      if (fcntl(fd, lcmd, &lf) != 0) return Sys::fail(d::err(errno));
-      if (cmd == 7 || cmd == 92) {
-        df.type = lf.l_type == F_RDLCK ? 1 : lf.l_type == F_WRLCK ? 3 : 2;
-        df.whence = lf.l_whence;
-        df.start = lf.l_start;
-        df.len = lf.l_len;
-        df.pid = lf.l_pid;
-        memcpy(gp<uint8_t>(arg), &df, sizeof df);
-      }
-      return Sys::ok();
-    }
+    case 90: case 91: case 92:    // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
+      return do_fcntl_lock(fd, cmd, arg);
     case 95:   // F_SETCONFINED: the fd stays in this process (no effect here)
       return Sys::ok();
     case 96:   // F_GETCONFINED
@@ -995,6 +979,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_write: case B_write_nocancel: {
+      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
       if (log_on(Log::kTrap) && a[2] < 1024) {
         char t[200];
         size_t m = a[2] < sizeof t - 1 ? a[2] : sizeof t - 1;
@@ -1021,9 +1006,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_pwritev: case B_pwritev_nocancel:
       return host(pwritev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3])));
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
-    case B_guarded_write_np: return host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3]));
+    case B_guarded_write_np:
+      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
+      return host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3]));
     case B_guarded_pwrite_np: return host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4])));
-    case B_guarded_writev_np: return host(writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3])));
+    case B_guarded_writev_np:
+      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
+      return host(writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3])));
     case B_readv: case B_readv_nocancel: {
       auto* iov = gp<iovec>(a[1]);
       int cnt = static_cast<int>(a[2]);
@@ -1037,6 +1026,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_writev: case B_writev_nocancel: {
+      if (torch::is_inherited_writable(static_cast<int>(a[0]))) return Sys::fail(d::EPERM_);
       if (log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2)) {
         const iovec* v = gp<iovec>(a[1]);
         for (int k = 0; k < static_cast<int>(a[2]) && k < 8; ++k) {
@@ -1170,6 +1160,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       bool raw;
       uint32_t rdev;
       if (disk_node(hp, &raw, &rdev, nullptr)) return Sys::ok();
+      if (!strcmp(hp, torch::kDevice)) {
+        int mode = static_cast<int>(n == B_access ? a[1] : a[2]) & 7;
+        return (mode & X_OK) ? Sys::fail(d::EACCES_) : Sys::ok();
+      }
       return host(access(hp, static_cast<int>(n == B_access ? a[1] : a[2]) & 7));
     }
     case B_access_extended: {

@@ -43,7 +43,7 @@ index a83f7298190bf72530b215ccd0dee39c4ea9d517..e8013c527181ac471dd3e6e1d4e2f6ff
              assert!(at <= kernel_start + 1_000_000, "{text}");
              assert!(kernel_start <= kernel_end, "{text}");
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 4186b6c2803bd38122604b20c352ae514e6ea949..d2191896453590ee4ea5e928bc0d6f72f3527ac7 100644
+index 537d32449964302a655e7cc460ffdada07ba80ce..f83ef664f200d60bfe359029fde90c5fe8c36c12 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 @@ -217,7 +217,7 @@ const METRICS_EVERY: u64 = 50_000_000;

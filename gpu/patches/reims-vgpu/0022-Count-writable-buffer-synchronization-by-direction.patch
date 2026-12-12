@@ -44,10 +44,10 @@ index bedce006e928deabdff22b3f6691574c50318a35..7ad5d7d5aa5c3960e2298f11b66521f7
  }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c89a6e9461 100644
+index 704d78713f3d535bcd54ae95471ad11cf58e80d5..725eb39d135290060b81b5e5930ab833774397ac 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -148,7 +148,8 @@
+@@ -163,7 +163,8 @@
  //! into a copy whose writes are dropped ([`STORE_OUTS_CODE`]), and the nanoseconds the syncs took
  //! ([`SYNC_NS_CODE`]); by kind ([`COMMITS_CODES`], [`BYTES_CODES`], [`NS_CODES`]), the commits that
  //! use a copy, the bytes the syncs went through (the writable copies' compared, the read-only
@@ -57,7 +57,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
  //! bytes of the read-only copies by the guest's why ([`WHY_COMMITS_CODES`],
  //! [`WHY_BYTES_CODES`], `crate::core::platform::values::pages_why`); and as each copy of pages
  //! whose writes are dropped is made, its KiB, by whether the pages are unchanging and how their
-@@ -184,6 +185,18 @@ pub const IN_BYTES_CODE: &str = "rt-copied-in-bytes";
+@@ -199,6 +200,18 @@ pub const IN_BYTES_CODE: &str = "rt-copied-in-bytes";
  /// pages ([`merging`]).
  pub const BACK_BYTES_CODE: &str = "rt-copied-back-bytes";
  
@@ -76,7 +76,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
  /// The code whose count is the copies whose GPU writes a completion did not write back into their
  /// pages, its command buffer made before a reset of the device that came before it ([`merging`];
  /// the module's docs, "Not after a reset").
-@@ -371,6 +384,14 @@ fn kind_at(kind: Kind) -> usize {
+@@ -452,6 +465,14 @@ fn kind_at(kind: Kind) -> usize {
      }
  }
  
@@ -91,7 +91,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
  /// What the syncs of a commit or of a completion did, counted as they end ([`Tally::count`]).
  #[derive(Default)]
  struct Tally {
-@@ -411,26 +432,45 @@ impl Tally {
+@@ -492,26 +513,45 @@ impl Tally {
          }
      }
  
@@ -157,7 +157,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
      }
  }
  
-@@ -871,8 +911,7 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
+@@ -1018,8 +1058,7 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
              (&clock, at),
          );
      }
@@ -167,7 +167,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
  }
  
  /// Tracks writing commits in flight over [`Kind::Drops`] copies so their `writers_in_flight` count
-@@ -927,8 +966,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+@@ -1074,8 +1113,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
      let mut tally = Tally::default();
      let copied_in = copied.copy_in(named.chunks(&Ranges::EMPTY, copied.len));
      tally.note(copied, copied_in, (&clock, began));
@@ -177,7 +177,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
  }
  
  /// The completed handler, to run first of a command buffer's, that writes back into the pages
-@@ -981,8 +1019,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+@@ -1128,8 +1166,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
          };
          tally.note(&u.copied, bytes, (&clock, at));
      }
@@ -187,7 +187,7 @@ index 0814291e0c1513aeadbd17a119abafa962e4e633..f87b4f5faef43e664d03ff6394b129c8
      if skipped > 0 {
          crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
          if !SKIPPED_AT_RESET_SAID.swap(true, Ordering::Relaxed) {
-@@ -999,13 +1036,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+@@ -1146,13 +1183,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
  /// Whether the process logged its first copy left unmerged after a reset ([`merge_back`]).
  static SKIPPED_AT_RESET_SAID: AtomicBool = AtomicBool::new(false);
  

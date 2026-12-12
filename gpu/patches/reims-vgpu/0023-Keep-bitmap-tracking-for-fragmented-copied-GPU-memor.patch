@@ -1,0 +1,368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 12:56:23 +0800
+Subject: [PATCH] Keep bitmap tracking for fragmented copied GPU memory
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ .../src/rt_platform/copied.rs                 | 228 ++++++++++++++----
+ 1 file changed, 179 insertions(+), 49 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b251062118 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -28,23 +28,21 @@
+ //!   fill of a buffer, and a copy between a buffer and a texture whose rows and images of the
+ //!   texture's format say where its bytes lie (`super::blit`'s `buffer_image_ranges`) each note
+ //!   the byte ranges of the copy they read or write, of any buffer over it (the copy's own, a
+-//!   heap's in it, one pinned in it), joined where they touch, at most [`MAX_RANGES`] apart a
+-//!   copy and command buffer; a sync goes through each range's 4 KiB chunks alone ("Compared a
+-//!   chunk at a time").
++//!   heap's in it, one pinned in it), joined where they touch or share a chunk, using a list or a bitmap. A sync goes through the
++//!   resulting 4 KiB chunks ("Compared a chunk at a time").
+ //! - **By the bytes an object reaches** ([`Used::buffer`], [`Used::buffer_read`],
+ //!   [`Used::texture`]): a buffer bound to a shader's slot, an index, indirect or tessellation
+ //!   factor buffer, a visibility result buffer and a synchronize of a buffer reach the buffer's
+ //!   own bytes of the copy, as Metal's bounds have it (a shader's access past a bound buffer's
+ //!   length is undefined, and the GPU reads an argument within its buffer); a texture over a
+ //!   buffer in the copy that an encoder binds to a shader's slot or blits (`Kept::used`), the
+-//!   bytes of the buffer under it (`RtTexture::over`). They join the blits' ranges, under the same
+-//!   [`MAX_RANGES`]. Every other use reaches every byte, and syncs the whole of the copy: a buffer
++//!   bytes of the buffer under it (`RtTexture::over`). They join the blits' ranges. Every other use reaches every byte,
++//!   and syncs the whole of the copy: a buffer
+ //!   or a heap declared with `useResource:` or `useHeap:`, whose shader may reach any byte through
+ //!   an address; a texture over a heap's memory or the copy's own, an attachment, whose bytes no
+ //!   range names; a copy between a buffer and a texture of a combined depth and stencil format
+-//!   with no option, which names neither aspect's bytes; a range apart from [`MAX_RANGES`]
+-//!   others; and an escaped copy (below). A
+-//!   copy of pages whose GPU writes are dropped is written whole, whatever its uses reach, at a
++//!   with no option, which names neither aspect's bytes; a fragmented set that exceeds the bitmap; and an escaped
++//!   copy (below). A copy of pages whose GPU writes are dropped is written whole, whatever its uses reach, at a
+ //!   commit whose uses can write it, at each sync while such a command buffer is in flight and at
+ //!   the first after ("Writes dropped"), and one of unchanging pages whole again at each
+ //!   completion ("Unchanging pages").
+@@ -689,19 +687,22 @@ pub(super) struct CopyUse {
+     writes: Ranges,
+ }
+ 
+-/// The most byte ranges of a copy a command buffer's uses keep apart ([`Ranges`]): a range apart
+-/// from that many takes every byte of the copy, so a sync goes through at most as many runs of
+-/// chunks, plus one for the other side's.
++/// The most chunk ranges stored in the small sorted list before switching to a bitmap.
+ const MAX_RANGES: usize = 64;
+ 
+-/// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
++/// Per copy and direction, 16 KiB records the chunks of a 512 MiB copy.
++const MAX_BITMAP_WORDS: usize = 2048;
++
++/// The chunks of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ enum Ranges {
+-    /// These ranges of the copy's bytes, by start, no two overlapping or touching, at most
++    /// These ranges of the copy's chunks, by start, no two overlapping or touching, at most
+     /// [`MAX_RANGES`] of them; none where no use reaches it so.
+     Known(Vec<Range<usize>>),
++    /// One bit per chunk, only through the last word used.
++    Bitmap(Vec<u64>),
+     /// Every byte of the copy: a use that names no range (the module's docs, "Synced for the
+-    /// command buffers that use it"), or a range apart from [`MAX_RANGES`] others.
++    /// command buffers that use it"), or a fragmented set that cannot be recorded in a bitmap.
+     All,
+ }
+ 
+@@ -714,48 +715,127 @@ impl Ranges {
+         matches!(self, Self::Known(ranges) if ranges.is_empty())
+     }
+ 
+-    /// Adds `bytes`, joined with each range it overlaps or touches; every byte, where it lies
+-    /// apart from [`MAX_RANGES`] ranges already.
+-    fn add(&mut self, bytes: Range<usize>) {
+-        let Self::Known(ranges) = self else { return };
+-        let first = ranges.partition_point(|range| range.end < bytes.start);
+-        let count = ranges[first..].partition_point(|range| range.start <= bytes.end);
++    /// Adds the chunks intersecting `bytes`, joined with each range they overlap or touch.
++    /// A further disjoint range past [`MAX_RANGES`] switches to the bitmap.
++    fn add_bytes(&mut self, bytes: Range<usize>) {
++        if bytes.is_empty() {
++            return;
++        }
++        let chunks = bytes.start / CHUNK..bytes.end.div_ceil(CHUNK);
++        let ranges = match self {
++            Self::All => return,
++            Self::Known(ranges) => ranges,
++            Self::Bitmap(bits) => {
++                if !Self::mark(bits, chunks) {
++                    *self = Self::All;
++                }
++                return;
++            }
++        };
++        let first = ranges.partition_point(|range| range.end < chunks.start);
++        let count = ranges[first..].partition_point(|range| range.start <= chunks.end);
+         if count == 0 {
+             if ranges.len() == MAX_RANGES {
+-                *self = Self::All;
++                let mut bits = Vec::new();
++                let marked = Self::mark(&mut bits, chunks)
++                    && ranges
++                        .iter()
++                        .all(|range| Self::mark(&mut bits, range.clone()));
++                *self = if marked {
++                    Self::Bitmap(bits)
++                } else {
++                    Self::All
++                };
+             } else {
+-                ranges.insert(first, bytes);
++                ranges.insert(first, chunks);
+             }
+             return;
+         }
+         let last = first + count - 1;
+-        ranges[first] = bytes.start.min(ranges[first].start)..bytes.end.max(ranges[last].end);
++        ranges[first] = chunks.start.min(ranges[first].start)..chunks.end.max(ranges[last].end);
+         ranges.drain(first + 1..last + 1);
+     }
+ 
+-    /// The union of two sets, rounded out to chunks. Ranges in separate sets can touch the same
+-    /// chunk even when their bytes do not.
++    /// Records all chunks in a nonempty range, or reports that it cannot fit in the bitmap.
++    fn mark(bits: &mut Vec<u64>, chunks: Range<usize>) -> bool {
++        let (first, last) = (chunks.start / 64, (chunks.end - 1) / 64);
++        if last >= MAX_BITMAP_WORDS {
++            return false;
++        }
++        if last >= bits.len() {
++            if bits.try_reserve(last + 1 - bits.len()).is_err() {
++                return false;
++            }
++            bits.resize(last + 1, 0);
++        }
++        let from = u64::MAX << (chunks.start % 64);
++        let through = u64::MAX >> (63 - (chunks.end - 1) % 64);
++        if first == last {
++            bits[first] |= from & through;
++        } else {
++            bits[first] |= from;
++            bits[first + 1..last].fill(u64::MAX);
++            bits[last] |= through;
++        }
++        true
++    }
++
++    /// Visits each recorded run in ascending order, combining runs across word boundaries.
++    fn runs(&self) -> impl Iterator<Item = Range<usize>> + '_ {
++        let (mut ranges, bitmap) = match self {
++            Self::Known(ranges) => (&ranges[..], &[][..]),
++            Self::Bitmap(bits) => (&[][..], &bits[..]),
++            Self::All => (&[][..], &[][..]),
++        };
++        let mut next = 0;
++        std::iter::from_fn(move || {
++            if let Some(range) = ranges.split_off_first() {
++                return Some(range.clone());
++            }
++            loop {
++                let word = *bitmap.get(next / 64)? >> (next % 64);
++                if word != 0 {
++                    next += word.trailing_zeros().to_usize();
++                    break;
++                }
++                next = (next / 64 + 1) * 64;
++            }
++            let start = next;
++            while let Some(&word) = bitmap.get(next / 64) {
++                let shift = next % 64;
++                let count = (word >> shift).trailing_ones().to_usize();
++                next += count;
++                if shift + count < 64 {
++                    break;
++                }
++            }
++            Some(start..next)
++        })
++    }
++
++    /// The union of two sets of chunks, visiting each chunk at most once.
+     fn chunks<'a>(
+         &'a self,
+         other: &'a Self,
+         len: usize,
+     ) -> impl Iterator<Item = Range<usize>> + 'a {
+-        let (mut first, mut second, mut whole) = match (self, other) {
+-            (Self::Known(first), Self::Known(second)) => (&first[..], &second[..], None),
+-            _ => (&[][..], &[][..], Some(0..len / CHUNK)),
+-        };
++        let mut first = self.runs().peekable();
++        let mut second = other.runs().peekable();
++        let mut whole =
++            (matches!(self, Self::All) || matches!(other, Self::All)).then_some(0..len / CHUNK);
++        let all = whole.is_some();
+         let mut end = 0;
+         std::iter::from_fn(move || {
+-            if whole.is_some() {
++            if all {
+                 return whole.take();
+             }
+-            while let Some(next) = match (first.first(), second.first()) {
+-                (Some(a), Some(b)) if a.start <= b.start => first.split_off_first(),
+-                (_, Some(_)) => second.split_off_first(),
+-                _ => first.split_off_first(),
++            while let Some(next) = match (first.peek(), second.peek()) {
++                (Some(a), Some(b)) if a.start <= b.start => first.next(),
++                (_, Some(_)) => second.next(),
++                _ => first.next(),
+             } {
+-                let start = end.max(next.start / CHUNK);
+-                let past = next.end.div_ceil(CHUNK);
++                let start = end.max(next.start);
++                let past = next.end;
+                 if start < past {
+                     end = past;
+                     return Some(start..past);
+@@ -848,7 +928,7 @@ impl Used {
+                 };
+                 let bytes = at(bytes.start)..at(bytes.end);
+                 if !bytes.is_empty() {
+-                    used.add(bytes);
++                    used.add_bytes(bytes);
+                 }
+             }
+         });
+@@ -968,10 +1048,7 @@ pub(super) struct Escaped {
+ /// ([`DECLARATIONS_CODE`], [`DECLARING_COMMITS_CODE`]). Nothing where none holds a block of rt's.
+ /// Err: rt's refusal of the encoder or of a declaration (a command buffer committed, an encoder
+ /// open), which refuses the commit as well.
+-pub(super) fn declare(
+-    commands: &rt::CommandBuffer,
+-    escaped: &Escaped,
+-) -> Result<(), rt::Error> {
++pub(super) fn declare(commands: &rt::CommandBuffer, escaped: &Escaped) -> Result<(), rt::Error> {
+     let mut blocks: Vec<rt::BlockId> = (escaped.copies.iter())
+         .filter_map(|copied| copied.block().map(|block| block.id))
+         .chain(escaped.imports.iter().map(|import| import.block_id()))
+@@ -1107,7 +1184,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+         return;
+     }
+     let mut named = Ranges::EMPTY;
+-    named.add(bytes);
++    named.add_bytes(bytes);
+     let clock = crate::os::OsClock::new();
+     let began = clock.now_mono();
+     let mut tally = Tally::default();
+@@ -1567,7 +1644,8 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn blit_ranges_coalesce_clamp_and_fall_back_independently() -> Result<(), &'static str> {
++    fn blit_ranges_coalesce_clamp_and_track_fragmentation_independently() -> Result<(), &'static str>
++    {
+         let mut pages = chunks(3);
+         let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+         let len = 3 * CHUNK;
+@@ -1585,7 +1663,10 @@ mod tests {
+         );
+         used.add_ranges(&copied, true, 0, std::iter::once(1..2));
+         let uses = used.take();
+-        assert_eq!(uses[0].reads, Ranges::Known(vec![10..30, len - 1..len]));
++        assert_eq!(
++            uses[0].reads,
++            Ranges::Known(vec![0..1, len / CHUNK - 1..len / CHUNK])
++        );
+         assert_eq!(
+             uses[0]
+                 .reads
+@@ -1593,22 +1674,68 @@ mod tests {
+                 .collect::<Vec<_>>(),
+             [0..1, 2..3],
+         );
++        let count = 2 * MAX_RANGES + 1;
++        let mut pages = chunks(count);
++        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
++        let len = count * CHUNK;
++        // SAFETY: the pages outlive the fragmented copy.
++        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
++        let stride = (2 * CHUNK).to_u64();
+         used.add_ranges(
+             &copied,
+             true,
+             0,
+-            (0..=MAX_RANGES.to_u64()).map(|n| 2 * n..2 * n + 1),
++            (0..=MAX_RANGES.to_u64()).map(|n| n * stride..n * stride + 1),
+         );
+         used.add_ranges(&copied, false, 0, std::iter::once(2..3));
+         let uses = used.take();
+-        assert_eq!(uses[0].writes, Ranges::All);
++        assert!(matches!(uses[0].writes, Ranges::Bitmap(_)));
++        assert_eq!(
++            uses[0]
++                .reads
++                .chunks(&uses[0].writes, len)
++                .collect::<Vec<_>>(),
++            (0..=MAX_RANGES)
++                .map(|n| 2 * n..2 * n + 1)
++                .collect::<Vec<_>>(),
++        );
+         assert_eq!(
+             uses[0].reads,
+-            Ranges::Known(std::iter::once(2..3).collect())
++            Ranges::Known(std::iter::once(0..1).collect())
+         );
+         Ok(())
+     }
+ 
++    #[test]
++    fn fragmented_ranges_join_across_bitmap_words() {
++        let mut ranges = Ranges::EMPTY;
++        for chunk in (0..=2 * MAX_RANGES).step_by(2) {
++            let start = chunk * CHUNK;
++            ranges.add_bytes(start..start + 1);
++        }
++        assert!(matches!(ranges, Ranges::Bitmap(_)));
++        ranges.add_bytes(62 * CHUNK..131 * CHUNK);
++        let mut other = Ranges::EMPTY;
++        other.add_bytes(63 * CHUNK..132 * CHUNK);
++        let mut expected = (0..62)
++            .step_by(2)
++            .map(|chunk| chunk..chunk + 1)
++            .collect::<Vec<_>>();
++        expected.extend([62..131, 131..132]);
++        assert_eq!(
++            ranges.chunks(&other, 200 * CHUNK).collect::<Vec<_>>(),
++            expected,
++        );
++
++        let beyond = 64 * MAX_BITMAP_WORDS * CHUNK;
++        ranges.add_bytes(beyond..beyond + 1);
++        assert_eq!(ranges, Ranges::All);
++        assert_eq!(
++            ranges.chunks(&other, beyond + CHUNK).next(),
++            Some(0..64 * MAX_BITMAP_WORDS + 1),
++        );
++    }
++
+     #[test]
+     fn a_full_shader_use_expands_a_local_blit_use() -> Result<(), &'static str> {
+         let mut pages = chunks(2);
+@@ -1625,7 +1752,7 @@ mod tests {
+             let expected = if shader_writes {
+                 Ranges::All
+             } else {
+-                Ranges::Known(std::iter::once(5..8).collect())
++                Ranges::Known(std::iter::once(0..1).collect())
+             };
+             assert_eq!(uses[0].writes, expected);
+         }
+@@ -2154,7 +2281,10 @@ mod tests {
+             runs.add(chunk);
+         }
+         runs.add_run(4..7);
+-        assert_eq!((runs.runs.clone(), runs.whole.clone()), (vec![0..3, 4..7], None));
++        assert_eq!(
++            (runs.runs.clone(), runs.whole.clone()),
++            (vec![0..3, 4..7], None)
++        );
+         for k in 0..MAX_RUNS - 2 {
+             runs.add(8 + 2 * k);
+         }

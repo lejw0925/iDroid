@@ -1377,6 +1377,35 @@ Presentation rates overlapped and P95 stayed at about 25 ms. The GPU sensor
 reported 54.4–64.6 °C at the start and 74.5–87.8 °C at the end. The original
 signed APK was restored after the comparison.
 
+### Reusing texture dimensions within a shader
+
+A version 283 diagnostic reused a fixed binding's level-zero texture
+dimensions wherever the first query dominated a later sample. The APK
+replaced the Vulkan library and its compile helper and started with a fresh
+shader cache. Across five same-format fragment variants captured on the Vivo,
+each retained its 12–28 samples and used two size queries. Three existing
+sampler-coordinate tests passed with the candidate translator.
+
+The candidate ran first, followed by the original sampler lowering with the
+same render-pass instrumentation. Each capture sent five pairs of vertical
+swipes. The screenshots showed the App Library category grid before and
+after every capture. Some icons in the first run after each install were
+still loading. The table uses the full sampled presentation interval.
+
+| Capture | Presented FPS | P95 interval | Median downsample pass | Median GPU submission |
+| --- | ---: | ---: | ---: | ---: |
+| Reuse 1 | 63.8 | 25.0 ms | 2.456 ms | 10.4 ms |
+| Reuse 2 | 61.3 | 25.0 ms | 2.303 ms | 10.3 ms |
+| Baseline 1 | 62.2 | 25.0 ms | 2.144 ms | 10.1 ms |
+| Baseline 2 | 62.2 | 25.0 ms | 2.145 ms | 10.05 ms |
+
+All runs started at GPU thermal severity 0. The first baseline ended at
+severity 3 at 86.6 °C. The other three ended at severity 0. The candidate
+and baseline presentation rates overlapped. Both candidate GPU submission
+medians exceeded the 8.33 ms refresh budget. The Android crash logs were
+empty and the signed 283 APK was restored. The shader change stays out of
+the production patch series.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
