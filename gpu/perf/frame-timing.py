@@ -3,7 +3,7 @@
 """Summarize SurfaceFlinger presentation intervals for one panel layer."""
 
 import argparse
-from collections import Counter
+from collections import Counter, namedtuple
 from pathlib import Path
 import math
 import re
@@ -45,13 +45,25 @@ def touch_window(path):
     return down, up
 
 
+Latency = namedtuple("Latency", "gaps longest_offset first_present discontinuities")
+
+
 def latency(path, window=None):
-    """Read distinct present timestamps from all snapshots of the layer's frame history."""
+    """Read distinct present timestamps from all snapshots of the layer's frame history.
+
+    A snapshot dumps the layer's ring of recent presents, so successive snapshots share
+    stamps. When a poll comes late enough for the ring to overwrite the earlier stamps,
+    the intervals in between were never observed: `discontinuities` holds how long each
+    such stretch inside the window lasted. Empty and duplicate polls observe nothing new
+    and are not discontinuities.
+    """
     gaps = Counter()
     first_present = None
     longest_gap = 0
     longest_offset = None
-    previous_end = 0
+    previous_end = None
+    discontinuities = []
+    down, up = window if window is not None else (0, 1 << 62)
     # Each snapshot starts with the refresh period on a line of its own.
     for snapshot in re.split(r"^\d+[ \t]*$", path.read_text(), flags=re.M):
         times = set()
@@ -61,16 +73,20 @@ def latency(path, window=None):
                 present = int(columns[1])
                 if 0 < present < (1 << 62):
                     times.add(present)
-        new_times = sorted(present for present in times if present > previous_end)
+        if not times:
+            continue
+        new_times = sorted(present for present in times
+                           if previous_end is None or present > previous_end)
         if not new_times:
             continue
         # Only connect overlapping snapshots. A missed poll can let the ring overwrite data.
-        if previous_end in times:
-            new_times.insert(0, previous_end)
+        if previous_end is not None:
+            if previous_end in times:
+                new_times.insert(0, previous_end)
+            elif max(previous_end, down) < min(new_times[0], up):
+                discontinuities.append(min(new_times[0], up) - max(previous_end, down))
         previous_end = new_times[-1]
-        if window is not None:
-            down, up = window
-            new_times = [present for present in new_times if down <= present <= up]
+        new_times = [present for present in new_times if down <= present <= up]
         if not new_times:
             continue
         if first_present is None:
@@ -82,7 +98,7 @@ def latency(path, window=None):
             if gap > longest_gap:
                 longest_gap = gap
                 longest_offset = a - origin
-    return gaps, longest_offset, first_present
+    return Latency(gaps, longest_offset, first_present, discontinuities)
 
 
 def percentile(counts, fraction):
@@ -93,14 +109,28 @@ def percentile(counts, fraction):
             return ms
 
 
+def unobserved(discontinuities):
+    """Describe the latency history's unobserved stretches, or None when it lost none."""
+    if not discontinuities:
+        return None
+    count = len(discontinuities)
+    duration = f"{sum(discontinuities) / 1e6:.1f}"
+    if duration == "0.0":
+        duration = "<0.1"
+    return (f"{count} capture {'discontinuity' if count == 1 else 'discontinuities'}, "
+            f"{duration} ms unobserved")
+
+
 def main(layer, recent, before, after, touch_log=None):
     try:
         window = touch_window(touch_log) if touch_log is not None else None
     except ValueError as error:
         print(f"glass: {error}", file=sys.stderr)
         return 1
-    gaps, longest_offset, first_present = latency(recent, window)
+    measured = latency(recent, window)
+    gaps = measured.gaps
     origin = "SurfaceFlinger latency history"
+    approximate = False
     if window is not None:
         origin += ", guest touch down to up"
     elif not gaps:
@@ -109,24 +139,46 @@ def main(layer, recent, before, after, touch_log=None):
         if previous and current and all(current[ms] >= count for ms, count in previous.items()):
             gaps = current - previous
         origin = "approximate TimeStats histogram"
+        approximate = True
     count = sum(gaps.values())
     elapsed_ms = sum(ms * n for ms, n in gaps.items())
     if not elapsed_ms:
         print("glass: no measurable presentation intervals", file=sys.stderr)
+        losses = unobserved(measured.discontinuities)
+        if losses is not None:
+            print(f"glass: latency history shows {losses}", file=sys.stderr)
         return 1
     slow = sum(n for ms, n in gaps.items() if ms >= 100)
+    stutters = sum(n for ms, n in gaps.items() if ms >= 24)
     longest = f"max {max(gaps):.1f} ms"
-    if longest_offset is not None:
+    if measured.longest_offset is not None:
         anchor = "touch down" if window is not None else "first present"
-        longest += f" at +{longest_offset / 1e9:.3f} s from {anchor}"
+        longest += f" at +{measured.longest_offset / 1e9:.3f} s from {anchor}"
     print(f"glass ({origin}, {count} intervals): {1000 * count / elapsed_ms:.1f} fps "
           f"over {elapsed_ms / 1000:.1f} s, "
           f"p50 {percentile(gaps, 0.5):.1f} ms, p95 {percentile(gaps, 0.95):.1f} ms, "
           f"{longest}, {slow} intervals ≥100 ms")
     if window is not None:
-        stutters = sum(n for ms, n in gaps.items() if ms >= 24)
-        print(f"glass: first recorded present {(first_present - window[0]) / 1e6:.1f} ms after touch down, "
+        print(f"glass: first recorded present {(measured.first_present - window[0]) / 1e6:.1f} ms after touch down, "
               f"{stutters} intervals ≥24 ms during touch")
+    p99 = percentile(gaps, 0.99)
+    losses = unobserved(measured.discontinuities)
+    if approximate:
+        print(f"glass: p99 {p99:.1f} ms from histogram buckets, {stutters} intervals ≥24 ms, "
+              f"capture continuity unknown")
+        if losses is not None:
+            print(f"glass: latency history shows {losses}")
+    else:
+        if losses is None:
+            coverage = "100.0"
+        else:
+            lost_ms = sum(measured.discontinuities) / 1e6
+            coverage = f"{100 * elapsed_ms / (elapsed_ms + lost_ms):.1f}"
+            if coverage == "100.0":
+                coverage = ">99.9"
+        print(f"glass: p99 {p99:.1f} ms, {stutters} intervals ≥24 ms, "
+              f"{coverage}% of the capture measured, "
+              f"{losses if losses is not None else 'no capture discontinuities'}")
     return 0
 
 
