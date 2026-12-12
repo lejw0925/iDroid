@@ -13,6 +13,10 @@ The bridge sends NV12 preview and still buffers over a local socket. If Camera2
 rejects the paired streams, it uses preview frames for still capture. The guest
 preview sink converts NV12 without changing other compositor layers.
 
+On Android arm64, the bridge copies supported YUV planes into NV12 with NEON
+for direct buffers at 0° or 180°. It uses the Java copy for other rotations
+or plane layouts.
+
 On a foreground device, close the guest Camera and run
 `python3 spikes/camera/test-stream.py --package dev.idroid.panel` to exercise
 the two Android streams and reopen the first available lens.

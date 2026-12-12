@@ -369,9 +369,11 @@ final class CameraLink implements Closeable {
                     if (image == null || sending) return;
                     header.putLong(1, image.getTimestamp());
                     Image.Plane[] planes = image.getPlanes();
-                    copyPlane(planes[0], frame, payload, width, height, 1, row, rotation);
-                    copyPlane(planes[1], frame, payload + width * height, width / 2, height / 2, 2, row, rotation);
-                    copyPlane(planes[2], frame, payload + width * height + 1, width / 2, height / 2, 2, row, rotation);
+                    if (!copyNv12(planes, frame, payload, width, height, rotation)) {
+                        copyPlane(planes[0], frame, payload, width, height, 1, row, rotation);
+                        copyPlane(planes[1], frame, payload + width * height, width / 2, height / 2, 2, row, rotation);
+                        copyPlane(planes[2], frame, payload + width * height + 1, width / 2, height / 2, 2, row, rotation);
+                    }
                     if (tag == 0) {
                         frame[0] = (byte) (previewShot ? 1 : 0);
                         previewShot = false;
@@ -404,6 +406,22 @@ final class CameraLink implements Closeable {
             }, handler);
         } catch (CameraAccessException | IllegalStateException e) { disconnect(client.socket); }
     }
+
+    private static boolean copyNv12(Image.Plane[] planes, byte[] frame, int offset, int width,
+                                    int height, int rotation) {
+        if ((rotation != 0 && rotation != 180) || planes[0].getPixelStride() != 1 ||
+            !DisplayLink.LOADED) return false;
+        ByteBuffer y = planes[0].getBuffer(), cb = planes[1].getBuffer(), cr = planes[2].getBuffer();
+        return copyNv12(frame, offset, width, height, rotation == 180,
+                        y, y.position(), y.limit(), planes[0].getRowStride(),
+                        cb, cb.position(), cb.limit(), planes[1].getRowStride(), planes[1].getPixelStride(),
+                        cr, cr.position(), cr.limit(), planes[2].getRowStride(), planes[2].getPixelStride());
+    }
+
+    private static native boolean copyNv12(byte[] frame, int offset, int width, int height, boolean rotate,
+                                           ByteBuffer y, int yStart, int yEnd, int yRow,
+                                           ByteBuffer cb, int cbStart, int cbEnd, int cbRow, int cbPixel,
+                                           ByteBuffer cr, int crStart, int crEnd, int crRow, int crPixel);
 
     private static void copyPlane(Image.Plane plane, byte[] frame, int offset, int width,
                                   int height, int step, byte[] rowBuffer, int rotation) {

@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-12. The Vivo is running test APK 282 with the IOSurface row-layout fix. It booted the existing iOS volume with the Mali Vulkan driver and cooperative imageblock initialization.
+Updated 2026-12-12. The Vivo is running test APK 282 with the IOSurface row-layout fix and NEON camera frame copying. It booted the existing iOS volume with the Mali Vulkan driver and cooperative imageblock initialization.
 
 ## Objective
 
@@ -83,6 +83,19 @@ The important milestones on `main` are listed below.
 The real-device GPU tests covered triangle, compute, IOSurface readback, framebuffer fetch, surface cleanup, and concurrent context stress. The local fwprep tests passed. The Metal2Vulkan runtime suite reported 268 passing tests, 2 ignored, and one `one_path::the_product_sources_take_one_path_for_every_device` failure. That check flags a Qualcomm driver-ID branch and environment reads in the SPIR-V dump diagnostics.
 
 ## Last measured state
+
+The Android camera bridge now copies 0° and 180° NV12 frames using ARM64 NEON. An ARM64 probe compared 1,058 outputs against a scalar reference, including rows that ended at a guard page. Two runs per build on the Vivo measured these median copy times.
+
+| Camera workload | Java | NEON |
+| --- | ---: | ---: |
+| Rear preview, 1440×1080 | 3.12 ms | 0.79 ms |
+| Front preview, 1440×1080 | 6.01 ms | 0.91 ms |
+| Rear still buffer, 4096×3072 | 20.50 ms | 5.79 ms |
+| Front still buffer, 3264×2448 | 24.99 ms | 3.77 ms |
+
+Each build supplied 360 measured preview copies and eight still copies per lens. The camera socket delivered about 29 preview FPS in both builds. These measurements cover the Android copy stage, and shutter-time delivery gaps still occurred.
+
+With the uninstrumented signed build, the iOS Camera captured a rear 4096×3072 JPEG and a front 2500×1874 JPEG. Both decoded fully and contained varying luminance. After switching lenses and exiting Camera, Home Screen swipes presented 114.9 FPS over 40.1 seconds, with an 8.4 ms P95 interval and a 99.9 ms maximum at the start of the capture. The Android crash log was empty and the GPU host, SpringBoard, and camera daemon kept their PIDs.
 
 The IOSurface fix accepts the explicit allocation sizes used by `cameracaptured`. The 514×514 RGBA and 360×1 A008 surfaces end at the last pixel of their final row. The previous kernel rejected both. A signed guest probe on the Vivo created both surfaces with the fixed kernel and wrote and read the last byte. The associated allocation refusals disappeared from the boot log. The installed build presented 114.8 FPS over 58.6 seconds of Home Screen swipes, with an 8.5 ms P95 interval and a 99.9 ms interval at the start of the capture. The Android crash log was empty, and the GPU host, SpringBoard, and camera daemon kept their PIDs. The fixed kernel also passed the existing tiled surface test and the triangle, compute, IOSurface, and three-attachment 1170×2532 framebuffer-fetch readbacks. The GPU log still refused several camera pipelines, including the `R10Unorm_PACKED` render target.
 
@@ -186,7 +199,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The installed Vivo test APK is local at `work/vivo/render-pass-cache-f68dade/iosurface-fixed.apk` with SHA-256 `83ea93ce50bfce564f3f859c3ef5b84b20cedb1a9db4896a6bda2570311f510b`. It changes only `libikernel.so` among the installed APK contents. The 282 baseline is at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. These builds carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
+The installed Vivo test APK is local at `work/vivo/camera-shutter-a0a53aa/camera-native.apk` with SHA-256 `b9aced0bb1b9c7443b20a21d8d6bee5af70e70a4e37deafca4b1cf6f424c91ce`. Its `classes.dex` and `libidroidpanel.so` replace those of `work/vivo/render-pass-cache-f68dade/iosurface-fixed.apk`, SHA-256 `83ea93ce50bfce564f3f859c3ef5b84b20cedb1a9db4896a6bda2570311f510b`. The 282 baseline is at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. These builds carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
 
 ## GitHub handoff checklist
 
