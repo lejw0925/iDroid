@@ -3,19 +3,27 @@
 """Summarize gpu/perf/cpu.sh's device samples: CPU time by program and for the whole phone.
 
 cpu.sh writes two files. The system's processes (the guest's ikernel processes and gpu-host)
-as "up <seconds>" and one "<pid> <starttime> <utime> <stime> <comm...>" line per process,
-twice around the sleep, the halves separated by "====". The whole phone's aggregate
-/proc/stat as "up <seconds>" and "cpu <counters>", twice. <comm> is the rest of its line, so
-names with spaces and parentheses survive; <starttime> (Linux's field 22) tells a reused pid
-from the process the first snapshot saw.
+as a "clock <kind> <seconds>" line and one "<pid> <starttime> <utime> <stime> <comm...>" line
+per process, twice around the sleep, the halves separated by "====". The whole phone's
+aggregate /proc/stat as a clock line and "cpu <counters>", twice. <comm> is the rest of its
+line, so names with spaces and parentheses survive; <starttime> (Linux's field 22) tells a
+reused pid from the process the first sample saw.
 
-<seconds> is /proc/uptime's monotonic clock and the counters are Linux USER_HZ ticks (100 a
-second on Android). Each stream's percentages are charged to the interval its own uptime
-samples measure. The requested sleep leaves out how long a snapshot took to read, and a
-snapshot slow enough to take seconds made a 12 s span read as the requested 6 s: every
-percentage doubled.
+The clock is "uptime" (/proc/uptime, monotonic) where the sampled user can read it, and
+"epoch" (the shell's wall clock) under Android's run-as, which is denied that file. Two
+samples of a stream are paired only when both carry the same clock: uptime and epoch have no
+common origin, so the requested sleep is used only when no measured interval is usable and
+the report says so. A clock that stands still, runs backwards, or moved less than the sleep
+that separated the samples jumped; it is not usable either.
+
+Only a pid whose counters are in both samples has a measurable delta. A process first seen in
+the second sample is charged only when its starttime places it after the first uptime sample
+(its starttime and /proc/uptime share a timebase), or when a reused pid's starttime is newer;
+otherwise it may be a row the first sample could not read, and its lifetime is reported as
+uncharged instead of being credited to a few seconds.
 """
 
+import math
 import sys
 from collections import Counter, namedtuple
 from pathlib import Path
@@ -25,23 +33,33 @@ from pathlib import Path
 TICKS = 100
 
 Proc = namedtuple("Proc", "starttime ticks name")
-Sample = namedtuple("Sample", "time counters")
+Snapshot = namedtuple("Snapshot", "clock time procs")
+Sample = namedtuple("Sample", "clock time counters")
+Totals = namedtuple("Totals", "use started unseen gone")
+
+
+def _clock(kind, text):
+    """The tag and finite seconds of a clock sample, or (None, None) for an unusable one."""
+    if kind not in ("uptime", "epoch"):
+        return None, None
+    try:
+        value = float(text)
+    except ValueError:
+        return None, None
+    return (kind, value) if math.isfinite(value) else (None, None)
 
 
 def system_snapshots(text):
-    """The two halves of cpu.sh's system sample: [(uptime or None, {pid: Proc}), ...]."""
-    chunks, procs, when = [], {}, None
+    """The two halves of cpu.sh's system sample: [Snapshot(clock, time, {pid: Proc}), ...]."""
+    chunks, procs, clock, when = [], {}, None, None
     for line in text.splitlines():
         if line.strip() == "====":
-            chunks.append((when, procs))
-            procs, when = {}, None
+            chunks.append(Snapshot(clock, when, procs))
+            procs, clock, when = {}, None, None
             continue
         fields = line.split(None, 4)
-        if len(fields) == 2 and fields[0] == "up":
-            try:
-                when = float(fields[1])
-            except ValueError:
-                when = None
+        if len(fields) >= 3 and fields[0] == "clock":
+            clock, when = _clock(fields[1], fields[2])
             continue
         if len(fields) < 4:
             continue
@@ -53,60 +71,84 @@ def system_snapshots(text):
             continue
         name = fields[4].strip() if len(fields) > 4 else ""
         procs[pid] = Proc(starttime, ticks, name)
-    if when is not None or procs:
-        chunks.append((when, procs))
+    if clock is not None or procs:
+        chunks.append(Snapshot(clock, when, procs))
     return chunks
 
 
 def phone_samples(text):
-    """cpu.sh's whole-phone sample: [(uptime or None, [counters]), ...]."""
-    samples = []
-    when = None
+    """cpu.sh's whole-phone sample: [Sample(clock, time, [counters]), ...]."""
+    samples, clock, when = [], None, None
     for line in text.splitlines():
         fields = line.split()
         if not fields:
             continue
-        if fields[0] == "up" and len(fields) >= 2:
-            try:
-                when = float(fields[1])
-            except ValueError:
-                when = None
+        if fields[0] == "clock" and len(fields) >= 3:
+            clock, when = _clock(fields[1], fields[2])
         elif fields[0] == "cpu" and len(fields) >= 5:
             try:
                 counters = [int(field) for field in fields[1:]]
             except ValueError:
                 continue
-            samples.append(Sample(when, counters))
+            samples.append(Sample(clock, when, counters))
     return samples
 
 
-def elapsed(first, second):
-    """Seconds between two /proc/uptime samples, or None when they do not move forward."""
-    if first is None or second is None or second <= first:
+def measured(first, second, requested=None):
+    """Seconds between two samples of the same clock, or None when they cannot be paired.
+
+    A sample of another clock has no common origin with this one. A clock that did not move
+    forward, or moved less than the sleep that separated the samples, jumped backwards and
+    would overstate: both are rejected. A wall clock that moved more than a minute beyond the
+    sleep jumped forward or the phone was suspended, and the CPU counters do not accrue while
+    suspended, so the requested sleep is the better denominator there too. None makes main say
+    it fell back instead of charging counters to a wrong interval.
+    """
+    if first.clock is None or first.clock != second.clock:
         return None
-    return second - first
+    if first.time is None or second.time is None or second.time <= first.time:
+        return None
+    gap = second.time - first.time
+    if requested:
+        if gap < requested:
+            return None
+        if first.clock == "epoch" and gap > requested + 60:
+            return None
+    return gap
 
 
 def program_ticks(chunks):
-    """(ticks by program, started processes by program, gone count) between two snapshots.
+    """(charged ticks, started, uncharged lifetime ticks, gone) between two snapshots.
 
-    A pid absent from the first snapshot, or present there with another starttime, is a
-    process that started inside the interval: all of its counters were earned inside it, and
-    a reused pid is not charged the old process's ticks. Negative deltas from the kernel are
-    ignored rather than printed as negative use.
+    A pid seen in both snapshots with the same starttime has a measurable delta. A pid first
+    seen in the second was started meanwhile (and all its counters are inside the interval)
+    only when its starttime is after the first sample's uptime; the uptime clock is the only
+    one that shares a timebase with starttime. Without it, or when starttime is older, the row
+    may be a process the first pass could not read, and its lifetime is returned as uncharged
+    rather than credited to a few seconds. A pid whose starttime changed was reused: the old
+    process was alive in the first snapshot, so the new one started after it. Negative
+    deltas are ignored rather than printed as negative use.
     """
-    before, after = chunks[0][1], chunks[1][1]
-    use, started = Counter(), Counter()
+    before, after = chunks[0].procs, chunks[1].procs
+    clock, when = chunks[0].clock, chunks[0].time
+    use, started, unseen = Counter(), Counter(), Counter()
     for pid, proc in after.items():
         was = before.get(pid)
         if was is not None and was.starttime == proc.starttime:
             use[proc.name] += max(0, proc.ticks - was.ticks)
+            continue
+        started[proc.name] += 1
+        if was is not None:
+            born = proc.starttime > was.starttime
         else:
+            born = clock == "uptime" and when is not None and proc.starttime / TICKS > when
+        if born:
             use[proc.name] += proc.ticks
-            started[proc.name] += 1
+        else:
+            unseen[proc.name] += proc.ticks
     gone = sum(1 for pid, proc in before.items()
                if pid not in after or after[pid].starttime != proc.starttime)
-    return use, started, gone
+    return Totals(use, started, unseen, gone)
 
 
 def busy_ticks(first, second):
@@ -139,46 +181,54 @@ def main(system_path, phone_path, seconds=None):
     if len(chunks) < 2:
         print("cpu: %s has no two system snapshots" % system_path, file=sys.stderr)
         return 1
-    span = elapsed(chunks[0][0], chunks[1][0])
+    span = measured(chunks[0], chunks[1], seconds)
+    clock = chunks[0].clock if span is not None else None
     if span is None:
         span = seconds
         if seconds:
-            print("cpu: no usable /proc/uptime in the system's sample; using the requested %g s"
-                  % seconds, file=sys.stderr)
+            print("cpu: no usable measured interval between the system's samples;"
+                  " using the requested %g s" % seconds, file=sys.stderr)
     if not span or span <= 0:
         print("cpu: no usable interval between the system's snapshots", file=sys.stderr)
         return 1
 
-    use, started, gone = program_ticks(chunks)
-    total = sum(use.values()) / TICKS
-    print("the system: %.0f%% of one CPU over %.1f s, %d processes"
-          % (100 * total / span, span, len(chunks[1][1])))
-    for name, ticks in use.most_common(8):
+    totals = program_ticks(chunks)
+    total = sum(totals.use.values()) / TICKS
+    print("the system: %.0f%% of one CPU over %.1f s (%s), %d processes"
+          % (100 * total / span, span, clock + " clock" if clock else "requested sleep",
+             len(chunks[1].procs)))
+    for name, ticks in totals.use.most_common(8):
         if not ticks:
             continue
-        note = " (%d started)" % started[name] if started[name] else ""
+        note = " (%d started)" % totals.started[name] if totals.started[name] else ""
         print("  %4.0f%%  %s%s" % (100 * ticks / TICKS / span, name, note))
-    if started:
+    if totals.started:
         print("  started:", ", ".join("%s x%d" % (name, count)
-                                      for name, count in started.most_common(12)))
-    if gone:
-        print("  gone: %d" % gone)
+                                      for name, count in totals.started.most_common(12)))
+    left_out = sum(totals.unseen.values())
+    if left_out:
+        print("  not charged: %.1f s of CPU in processes first seen in the second sample"
+              % (left_out / TICKS))
+    if totals.gone:
+        print("  gone: %d" % totals.gone)
 
     samples = phone_samples(phone)
     if len(samples) < 2:
         print("cpu: %s has no two whole-phone samples" % phone_path, file=sys.stderr)
         return 0
-    period = elapsed(samples[0].time, samples[1].time)
+    period = measured(samples[0], samples[1], seconds)
+    clock = samples[0].clock if period is not None else None
     if period is None:
         period = seconds
         if seconds:
-            print("cpu: no usable /proc/uptime in the whole phone's sample; using the requested %g s"
-                  % seconds, file=sys.stderr)
+            print("cpu: no usable measured interval between the whole phone's samples;"
+                  " using the requested %g s" % seconds, file=sys.stderr)
     if not period or period <= 0:
         print("cpu: no usable interval between the whole phone's samples", file=sys.stderr)
         return 0
-    print("the whole phone: %.0f%% of one CPU over %.1f s"
-          % (100 * busy_ticks(samples[0], samples[1]) / TICKS / period, period))
+    print("the whole phone: %.0f%% of one CPU over %.1f s (%s)"
+          % (100 * busy_ticks(samples[0], samples[1]) / TICKS / period, period,
+             clock + " clock" if clock else "requested sleep"))
     return 0
 
 
