@@ -114,17 +114,19 @@ void accounting() {
         "per-kq collect scan work");
   check(val(g_diag.kqs[5].waits) == 1, "per-kq collect wait");
 
-  // IPC watcher: one 3-port batch, one overflow-only pass that scanned 500 ports.
+  // IPC watcher: one 3-port ring batch, one overflow-only pass that fired one callback and
+  // scanned 500 ports. The delivered total includes the overflow callback.
   diag_note_watch(3, 0, 0, false);
   diag_note_watch(0, 1, 500, true);
   check(val(g_diag.watch_passes) == 2 && val(g_diag.watch_batches) == 1,
         "watcher passes/batches");
-  check(val(g_diag.watch_ports) == 3 && val(g_diag.watch_max_batch) == 3, "watcher ports/max");
+  check(val(g_diag.watch_ports) == 4 && val(g_diag.watch_max_batch) == 3,
+        "watcher delivered callbacks include overflow");
   check(val(g_diag.watch_hist[3]) == 1 && val(g_diag.watch_hist[0]) == 1,
         "watcher batch histogram");
-  check(val(g_diag.watch_overflow_passes) == 1 && val(g_diag.watch_overflow_ports) == 500,
-        "watcher overflow scan");
-  check(val(g_diag.watch_hook_calls) == 4, "watcher hook calls (3 rings + 1 overflow)");
+  check(val(g_diag.watch_overflow_passes) == 1 && val(g_diag.watch_overflow_callbacks) == 1 &&
+            val(g_diag.watch_overflow_scanned) == 500,
+        "watcher overflow callbacks and scan work");
 
   diag_note_wl_request();
   diag_note_wl_request();
@@ -143,8 +145,8 @@ void formatting() {
   check(has(buf, "kqdiag enabled filters=32 kqs=4096 sources=7"), "format header");
   check(has(buf, "kqdiag source other=0 port=2 epoll=0 timer=1 proc=0 user=1 workloop=1"),
         "format sources");
-  check(has(buf, "kqdiag watch passes=2 batches=1 ports=3 max_batch=3 overflow_passes=1 "
-                  "overflow_ports=500 hook_calls=4"),
+  check(has(buf, "kqdiag watch passes=2 batches=1 callbacks=4 max_batch=3 overflow_passes=1 "
+                  "overflow_callbacks=1 overflow_scanned=500"),
         "format watcher aggregates");
   check(has(buf, "kqdiag watch_batch 0:1 1:0 2:0 3:1"), "format watcher histogram");
   check(has(buf, "kqdiag workloop calls=3 returning=1 changes=3 events=4 empty=1 errors=1 "
@@ -178,6 +180,18 @@ void lifecycle() {
   check(val(g_diag.kqs[3].activations) == 0 && val(g_diag.watch_passes) == 0,
         "disabled records nothing");
 
+  // The fork/exec reset must not touch counters when diagnostics are off (P1): simulate a
+  // child that inherited nonzero state, then verify the disabled reset left it alone.
+  g_diag.kqs[3].activations.store(7);
+  g_diag.watch_passes.store(7);
+  diag_reset_after_fork(10);
+  check(val(g_diag.kqs[3].activations) == 7 && val(g_diag.watch_passes) == 7,
+        "fork reset is free when disabled");
+  g_diag.kqs[4].activations.store(5);
+  diag_forget_kq(4);
+  check(val(g_diag.kqs[4].activations) == 5, "slot forget is free when disabled");
+  diag_clear();
+
   diag_enable();
   diag_note_activate(-8, 3, DiagSource::kPort);
   check(val(g_diag.kqs[3].activations) == 1, "enable starts from zero");
@@ -197,7 +211,7 @@ void lifecycle() {
     // The child inherits the counters as they were at fork; reset_after_fork() does what
     // diag_clear() does here. Afterwards only the child's own work is counted.
     bool inherited = val(g_diag.kqs[3].activations) == 1 && diag_on();
-    diag_clear();
+    diag_reset_after_fork(10);  // the exact helper reset_after_fork() calls
     if (!inherited || !diag_on() || val(g_diag.kqs[3].activations) != 0) _exit(1);
     diag_note_activate(-17, 9, DiagSource::kWorkloop);
     if (val(g_diag.kqs[9].activations) != 1 || val(g_diag.kqs[3].activations) != 0) _exit(2);
@@ -210,6 +224,43 @@ void lifecycle() {
         "parent counters unchanged by the child");
 }
 
+// A kqueue slot reused by a new workloop must not carry the old workloop's totals under
+// the new id. diag_forget_kq() is what reclaim_workloops() and the allocation paths call.
+void slot_reuse() {
+  diag_enable();
+  diag_note_wl_id(6, 0x111);
+  diag_note_activate(-17, 6, DiagSource::kWorkloop);
+  diag_note_activate(-8, 7, DiagSource::kPort);
+  diag_note_collect(6, 5, 1);
+  diag_note_wl_collect(6, 2, 1, 1, 0, false);
+  check(val(g_diag.kqs[6].activations) == 1 && val(g_diag.kqs[6].collects) == 1,
+        "old workloop slot carries counts");
+  diag_forget_kq(6);
+  diag_note_wl_id(6, 0x222);
+  check(val(g_diag.kqs[6].wl_id) == 0x222 && val(g_diag.kqs[6].activations) == 0 &&
+            val(g_diag.kqs[6].collects) == 0 && val(g_diag.kqs[6].changes) == 0,
+        "reused workloop slot starts at zero under its new id");
+  check(val(g_diag.kqs[7].activations) == 1, "forget touches only the reused slot");
+  diag_note_activate(-17, 6, DiagSource::kWorkloop);
+  check(val(g_diag.kqs[6].activations) == 1, "new id counts from zero");
+}
+
+// The fork/exec reset clears the globals and only slots below the parent's kqueue high
+// water mark, instead of walking the whole 4096-slot table (P1).
+void fork_reset_boundary() {
+  diag_enable();
+  diag_note_activate(-8, 3, DiagSource::kPort);
+  diag_note_activate(-8, 9, DiagSource::kPort);
+  diag_note_watch(3, 0, 0, false);
+  diag_reset_after_fork(5);
+  check(val(g_diag.kqs[3].activations) == 0 &&
+            val(g_diag.sources[static_cast<int>(DiagSource::kPort)]) == 0 &&
+            val(g_diag.watch_passes) == 0,
+        "fork reset clears touched slots and globals");
+  check(val(g_diag.kqs[9].activations) == 1,
+        "fork reset does not scan slots above the parent high water mark");
+}
+
 }  // namespace
 
 int main() {
@@ -217,6 +268,8 @@ int main() {
   accounting();
   formatting();
   lifecycle();
+  slot_reuse();
+  fork_reset_boundary();
   printf(g_failures ? "%d FAILED\n" : "done\n", g_failures);
   return g_failures ? 1 : 0;
 }

@@ -415,19 +415,20 @@ void detach_knote(int i) {
 // The thread holding a workloop's drain lock right now (0: free), read from the dispatch
 // queue state its thread request names (low 32 bits: owner port | DLOCK bits).
 uint32_t wl_lock_owner(int kq) {
+  const bool stats = diag_on();
   uint32_t scanned = 0;
   for (uint16_t cur = g_kqs[kq].knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
-    ++scanned;
+    if (stats) ++scanned;
     Knote& k = g_knotes[cur - 1];
     if (k.kev.filter == EVFILT_WORKLOOP && (k.kev.fflags & NOTE_WL_THREAD_REQUEST) && k.kev.ext[1]) {
       uint64_t cur_v;
       memcpy(&cur_v, reinterpret_cast<void*>(k.kev.ext[1]), 8);
       uint32_t o = static_cast<uint32_t>(cur_v) & ~3u;
-      diag_note_wl_owner_scan(kq, scanned);
+      if (stats) diag_note_wl_owner_scan(kq, scanned);
       return o ? (o | 3u) : 0;
     }
   }
-  diag_note_wl_owner_scan(kq, scanned);
+  if (stats) diag_note_wl_owner_scan(kq, scanned);
   return 0;
 }
 
@@ -599,10 +600,11 @@ void timer_set(Knote& k) {
 }
 
 int find(int kq, uint64_t ident, int16_t filter, uint64_t udata, bool udata_specific) {
+  const bool stats = diag_on();
   uint32_t scanned = 0;
   int hit = -1;
   for (uint16_t cur = g_kqs[kq].knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
-    ++scanned;
+    if (stats) ++scanned;
     int i = cur - 1;
     Knote& k = g_knotes[i];
     if (!k.dying && k.kev.ident == ident && k.kev.filter == filter &&
@@ -611,7 +613,7 @@ int find(int kq, uint64_t ident, int16_t filter, uint64_t udata, bool udata_spec
       break;
     }
   }
-  diag_note_find(kq, scanned);
+  if (stats) diag_note_find(kq, scanned);
   return hit;
 }
 
@@ -937,11 +939,12 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
 
 int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom, bool stack_data,
             int manager = -1) {
+  const bool stats = diag_on();
   int cands[128];
   int nc = 0;
   uint32_t scanned = 0;
   for (uint16_t cur = g_kqs[kq].knote_head; cur && nc < 128; cur = g_knotes[cur - 1].kq_next) {
-    ++scanned;
+    if (stats) ++scanned;
     int i = cur - 1;
     Knote& k = g_knotes[i];
     if (!k.enabled || !k.active || k.busy) continue;
@@ -950,7 +953,7 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
   }
   int n = 0;
   for (int ci = 0; ci < nc && n < max; ++ci) {
-    ++scanned;
+    if (stats) ++scanned;
     int i = cands[ci];
     Knote& k = g_knotes[i];
     if (!k.used || k.kq != kq || !k.enabled || !k.active || k.busy) continue;
@@ -967,11 +970,11 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
     if (got) {
       g_knotes[i].delivered++;
       record('E', kq, out[n]);
-      diag_note_delivered(out[n].filter, kq);
+      if (stats) diag_note_delivered(out[n].filter, kq);
       ++n;
     }
   }
-  diag_note_collect(kq, scanned, static_cast<uint32_t>(n));
+  if (stats) diag_note_collect(kq, scanned, static_cast<uint32_t>(n));
   return n;
 }
 
@@ -986,6 +989,7 @@ int workq_kq() {
   if (g_workq_kq < 0) {
     for (int i = 0; i < kMaxKqs; ++i)
       if (!g_kqs[i].used) {
+        diag_forget_kq(i);
         g_kqs[i].used = true;
         g_kqs[i].workq = true;
         g_kqs[i].fd = -1;
@@ -1053,6 +1057,7 @@ int reclaim_workloops() {
     if (q.held || q.servicing || q.requested || q.owner || q.knote_head) continue;
     q.used = false;
     q.wl_id = 0;
+    diag_forget_kq(i);
     ++freed;
   }
   if (freed > 0) wl_hash_rebuild();
@@ -1072,6 +1077,7 @@ int find_workloop(uint64_t id, bool create) {
     if (pass == 1 && reclaim_workloops() == 0) break;
     for (int i = 0; i < kMaxKqs; ++i) {
       if (g_kqs[i].used) continue;
+      diag_forget_kq(i);
       Kq& q = g_kqs[i];
       q.used = true;
       q.workq = false;
@@ -1238,7 +1244,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
                      uint32_t thread) {
   KevHold h;
   int kq = find_workloop(id, true);
-  diag_note_wl_id(kq, id);
+  if (diag_on()) diag_note_wl_id(kq, id);
   // One servicer at a time: another thread finds nothing to do. Its request is spent
   // (the servicer rescans for work when it finishes), or later activations would see
   // a request outstanding forever and never ask for a thread. Its changes still apply:
@@ -1293,6 +1299,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
     }
   }
   g_collecting_thread = thread;
+  const bool stats = diag_on();
   int n = nerr + collect(kq, evs + nerr, 16 - nerr, &top, data_buf, true);
   g_collecting_thread = 0;
   for (int j = 0; j < nheld; ++j) g_knotes[held[j]].enabled = true;
@@ -1304,7 +1311,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
     // Work that arrived while it was being served gets a new thread.
     rescanned = true;
     for (uint16_t cur = q.knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
-      ++rescan_scans;
+      if (stats) ++rescan_scans;
       Knote& k = g_knotes[cur - 1];
       if (k.enabled && k.active) {
         q.requested = true;
@@ -1316,7 +1323,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
   diag_note_wl_collect(kq, static_cast<uint32_t>(nchanges), static_cast<uint32_t>(n),
                        static_cast<uint32_t>(n > nerr ? n - nerr : 0),
                        static_cast<uint32_t>(nerr), returning);
-  if (rescanned) diag_note_wl_rescan(kq, rescan_scans);
+  if (rescanned && stats) diag_note_wl_rescan(kq, rescan_scans);
   memcpy(reinterpret_cast<void*>(list), evs, static_cast<size_t>(n) * 72);
   memcpy(reinterpret_cast<void*>(list - 8), &id, 8);  // kqueue_id_t before the list
   *data_left = top - data_buf;
@@ -1380,7 +1387,7 @@ void fd_closed(int fd) {
 }
 
 void reset_after_fork() {
-  diag_clear();
+  diag_reset_after_fork(g_kq_end);
   new (&g_lock) Lock();
   g_kev_wakes = nullptr;
   g_busy_waiters = 0;
@@ -1429,6 +1436,7 @@ trap::Sys kqueue_create() {
     if (g_kqs[i].used) continue;
     int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fd < 0) return trap::Sys::fail(d::EMFILE_);
+    diag_forget_kq(i);
     g_kqs[i].used = true;
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;

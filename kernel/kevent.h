@@ -111,12 +111,12 @@ struct DiagCounters {
   // IPC watcher (`ipc::watch_main`): one pass per wake.
   std::atomic<uint64_t> watch_passes{0};
   std::atomic<uint64_t> watch_batches{0};
-  std::atomic<uint64_t> watch_ports{0};  // ports delivered to kevent
+  std::atomic<uint64_t> watch_ports{0};  // port-ready callbacks delivered (ring + overflow)
   std::atomic<uint32_t> watch_max_batch{0};
   std::atomic<uint32_t> watch_hist[kDiagBatchCap + 1] = {};
   std::atomic<uint64_t> watch_overflow_passes{0};
-  std::atomic<uint64_t> watch_overflow_ports{0};  // ports examined by an overflow rescan
-  std::atomic<uint64_t> watch_hook_calls{0};
+  std::atomic<uint64_t> watch_overflow_callbacks{0};  // callbacks an overflow rescan fired
+  std::atomic<uint64_t> watch_overflow_scanned{0};    // ports examined by an overflow rescan
 
   // Workloop collects: the return count and the change batches.
   std::atomic<uint64_t> wl_collects{0};
@@ -148,33 +148,37 @@ inline DiagCounters g_diag{};
 
 inline bool diag_on() { return g_diag.enabled.load(std::memory_order_relaxed); }
 
-// Zeroes every counter without changing whether diagnostics are enabled. Called by
-// reset_after_fork() so a child counts only its own work.
-inline void diag_clear() {
-  bool was = g_diag.enabled.exchange(false, std::memory_order_relaxed);
+// Zeroes one kqueue slot's counters. Used by the full reset and when a slot is allocated
+// or reclaimed, so a later workloop on the same slot never inherits the previous one's
+// counts (and no report attributes them to its new id).
+inline void diag_clear_kq(int kq) {
+  if (kq < 0 || kq >= kDiagKqs) return;
+  DiagKqCounts& q = g_diag.kqs[kq];
+  q.wl_id.store(0, std::memory_order_relaxed);
+  q.activations.store(0, std::memory_order_relaxed);
+  q.produced.store(0, std::memory_order_relaxed);
+  q.delivered.store(0, std::memory_order_relaxed);
+  q.collects.store(0, std::memory_order_relaxed);
+  q.wl_collects.store(0, std::memory_order_relaxed);
+  q.changes.store(0, std::memory_order_relaxed);
+  q.events.store(0, std::memory_order_relaxed);
+  q.empty.store(0, std::memory_order_relaxed);
+  q.rescans.store(0, std::memory_order_relaxed);
+  q.scan_knotes.store(0, std::memory_order_relaxed);
+  q.rescan_scans.store(0, std::memory_order_relaxed);
+  q.find_scans.store(0, std::memory_order_relaxed);
+  q.wl_scans.store(0, std::memory_order_relaxed);
+  q.waits.store(0, std::memory_order_relaxed);
+  q.max_collect.store(0, std::memory_order_relaxed);
+}
+
+// Zeroes the process-wide counters (everything but the per-kqueue slots).
+inline void diag_clear_globals() {
   for (auto& v : g_diag.sources) v.store(0, std::memory_order_relaxed);
   for (auto& f : g_diag.filters) {
     f.activations.store(0, std::memory_order_relaxed);
     f.produced.store(0, std::memory_order_relaxed);
     f.delivered.store(0, std::memory_order_relaxed);
-  }
-  for (auto& q : g_diag.kqs) {
-    q.wl_id.store(0, std::memory_order_relaxed);
-    q.activations.store(0, std::memory_order_relaxed);
-    q.produced.store(0, std::memory_order_relaxed);
-    q.delivered.store(0, std::memory_order_relaxed);
-    q.collects.store(0, std::memory_order_relaxed);
-    q.wl_collects.store(0, std::memory_order_relaxed);
-    q.changes.store(0, std::memory_order_relaxed);
-    q.events.store(0, std::memory_order_relaxed);
-    q.empty.store(0, std::memory_order_relaxed);
-    q.rescans.store(0, std::memory_order_relaxed);
-    q.scan_knotes.store(0, std::memory_order_relaxed);
-    q.rescan_scans.store(0, std::memory_order_relaxed);
-    q.find_scans.store(0, std::memory_order_relaxed);
-    q.wl_scans.store(0, std::memory_order_relaxed);
-    q.waits.store(0, std::memory_order_relaxed);
-    q.max_collect.store(0, std::memory_order_relaxed);
   }
   g_diag.watch_passes.store(0, std::memory_order_relaxed);
   g_diag.watch_batches.store(0, std::memory_order_relaxed);
@@ -182,8 +186,8 @@ inline void diag_clear() {
   g_diag.watch_max_batch.store(0, std::memory_order_relaxed);
   for (auto& v : g_diag.watch_hist) v.store(0, std::memory_order_relaxed);
   g_diag.watch_overflow_passes.store(0, std::memory_order_relaxed);
-  g_diag.watch_overflow_ports.store(0, std::memory_order_relaxed);
-  g_diag.watch_hook_calls.store(0, std::memory_order_relaxed);
+  g_diag.watch_overflow_callbacks.store(0, std::memory_order_relaxed);
+  g_diag.watch_overflow_scanned.store(0, std::memory_order_relaxed);
   g_diag.wl_collects.store(0, std::memory_order_relaxed);
   g_diag.wl_returning.store(0, std::memory_order_relaxed);
   g_diag.wl_changes.store(0, std::memory_order_relaxed);
@@ -203,7 +207,32 @@ inline void diag_clear() {
   g_diag.wl_requests.store(0, std::memory_order_relaxed);
   g_diag.kevent_requests.store(0, std::memory_order_relaxed);
   g_diag.manager_requests.store(0, std::memory_order_relaxed);
+}
+
+// Zeroes every counter without changing whether diagnostics are enabled.
+inline void diag_clear() {
+  bool was = g_diag.enabled.exchange(false, std::memory_order_relaxed);
+  for (int q = 0; q < kDiagKqs; ++q) diag_clear_kq(q);
+  diag_clear_globals();
   g_diag.enabled.store(was, std::memory_order_relaxed);
+}
+
+// A kqueue slot is being allocated (or a workloop slot reclaimed): forget its old counts.
+// No-op when diagnostics are off, so the default path pays only the flag check.
+inline void diag_forget_kq(int kq) {
+  if (!diag_on()) return;
+  diag_clear_kq(kq);
+}
+
+// The fork/exec boundary: a child keeps the enabled flag but counts only its own work.
+// Nothing is read or written when diagnostics are off. Only slots the parent could have
+// recorded are cleared: g_kq_end is the highest kqueue slot ever allocated (it only grows,
+// and counters can only name slots below it), so a child does not dirty the whole table.
+inline void diag_reset_after_fork(int kq_end) {
+  if (!diag_on()) return;
+  if (kq_end > kDiagKqs) kq_end = kDiagKqs;
+  for (int q = 0; q < kq_end; ++q) diag_clear_kq(q);
+  diag_clear_globals();
 }
 
 inline void diag_enable() {
@@ -313,21 +342,24 @@ inline void diag_note_wl_id(int kq, uint64_t id) {
   g_diag.kqs[kq].wl_id.store(id, std::memory_order_relaxed);
 }
 
-// One IPC watcher pass: the drained ring batch, the ports delivered and any overflow scan.
-inline void diag_note_watch(uint32_t batch, uint32_t overflow_ports, uint32_t scanned_ports,
-                            bool overflow_pass) {
+// One IPC watcher pass: the ring batch drained, the overflow rescan's callbacks and scan
+// work, and whether this pass ran one. `watch_ports` counts every port-ready callback
+// delivered (ring batch + overflow callbacks); the batch histogram covers the ring drain.
+inline void diag_note_watch(uint32_t ring_batch, uint32_t overflow_callbacks,
+                            uint32_t overflow_scanned, bool overflow_pass) {
   if (!diag_on()) return;
   g_diag.watch_passes.fetch_add(1, std::memory_order_relaxed);
-  if (batch) g_diag.watch_batches.fetch_add(1, std::memory_order_relaxed);
-  g_diag.watch_ports.fetch_add(batch, std::memory_order_relaxed);
-  g_diag.watch_hook_calls.fetch_add(batch + overflow_ports, std::memory_order_relaxed);
-  uint32_t b = batch > kDiagBatchCap ? kDiagBatchCap : batch;
+  if (ring_batch) g_diag.watch_batches.fetch_add(1, std::memory_order_relaxed);
+  g_diag.watch_ports.fetch_add(ring_batch + overflow_callbacks, std::memory_order_relaxed);
+  g_diag.watch_overflow_callbacks.fetch_add(overflow_callbacks, std::memory_order_relaxed);
+  uint32_t b = ring_batch > kDiagBatchCap ? kDiagBatchCap : ring_batch;
   g_diag.watch_hist[b].fetch_add(1, std::memory_order_relaxed);
   uint32_t prev = g_diag.watch_max_batch.load(std::memory_order_relaxed);
-  while (batch > prev && !g_diag.watch_max_batch.compare_exchange_weak(prev, batch, std::memory_order_relaxed)) {}
+  while (ring_batch > prev &&
+         !g_diag.watch_max_batch.compare_exchange_weak(prev, ring_batch, std::memory_order_relaxed)) {}
   if (overflow_pass) {
     g_diag.watch_overflow_passes.fetch_add(1, std::memory_order_relaxed);
-    g_diag.watch_overflow_ports.fetch_add(scanned_ports, std::memory_order_relaxed);
+    g_diag.watch_overflow_scanned.fetch_add(overflow_scanned, std::memory_order_relaxed);
   }
 }
 
@@ -404,12 +436,12 @@ inline size_t diag_format(char* out, size_t cap) {
     add(" %s=%llu", diag_source_name(static_cast<DiagSource>(s)),
         load(g_diag.sources[s]));
   raw("\n");
-  add("kqdiag watch passes=%llu batches=%llu ports=%llu max_batch=%u overflow_passes=%llu "
-      "overflow_ports=%llu hook_calls=%llu\n",
+  add("kqdiag watch passes=%llu batches=%llu callbacks=%llu max_batch=%u overflow_passes=%llu "
+      "overflow_callbacks=%llu overflow_scanned=%llu\n",
       load(g_diag.watch_passes), load(g_diag.watch_batches), load(g_diag.watch_ports),
       static_cast<unsigned>(g_diag.watch_max_batch.load(std::memory_order_relaxed)),
-      load(g_diag.watch_overflow_passes), load(g_diag.watch_overflow_ports),
-      load(g_diag.watch_hook_calls));
+      load(g_diag.watch_overflow_passes), load(g_diag.watch_overflow_callbacks),
+      load(g_diag.watch_overflow_scanned));
   raw("kqdiag watch_batch");
   for (int b = 0; b <= kDiagBatchCap; ++b)
     add(" %d:%u", b, static_cast<unsigned>(g_diag.watch_hist[b].load(std::memory_order_relaxed)));
