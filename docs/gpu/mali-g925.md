@@ -1328,6 +1328,20 @@ render passes. Its 150×320 background downsample took a median 2.38 ms and
 downsample pass samples a 1216×2560 attachment. Its elapsed GPU time
 includes work at the pass boundaries.
 
+Two follow-up captures added a second timestamp pair just before Vulkan
+rendering began and just after it ended. In the first capture, all 419
+150×320 pairs gave a 2.306 ms median for the complete pass, 2.237 ms within
+the rendering interval, and a 0.068 ms median difference. The 81 pairs at
+that extent in the second capture gave 2.180 ms, 2.110 ms, and 0.069 ms.
+The first capture also linked 221 of those pairs to complete guest
+submissions during the active window and found a 2.209 ms median within
+rendering. The inside interval includes rendering setup, attachment
+operations, draws, and any interruptions recorded within the encoder.
+Isolating shader execution requires another measurement. [Vulkan timestamp query semantics](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdWriteTimestamp2.html)
+
+The GPU sensor reported severity 0 at both ends of both captures, the
+Android crash log was empty, and the original signed APK was restored.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
