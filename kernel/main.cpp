@@ -25,6 +25,7 @@
 #include "path.h"
 #include "signals.h"
 #include "threads.h"
+#include "kevent.h"
 #include "ipc.h"
 #include "iokit.h"
 #include "shm.h"
@@ -48,7 +49,7 @@ void usage() {
           "[--guest-env KEY=VALUE | --guest-env-all KEY=VALUE]... "
           "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
           "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "
-          "/guest/program [args...]\n");
+          "[--kstats | --kstats-window MS] /guest/program [args...]\n");
   exit(2);
 }
 
@@ -91,6 +92,8 @@ int main(int argc, char** argv) {
   const char* scratch = nullptr;
   const char* battery_socket = nullptr;
   const char* torch_socket = nullptr;
+  bool kstats = false;
+  int kstats_window = 0;
   int first_pid = -1;
   const char* envs[64];
   int nenv = 0;
@@ -158,6 +161,11 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
+    else if (!strcmp(argv[i], "--kstats")) kstats = true;
+    else if (!strcmp(argv[i], "--kstats-window") && i + 1 < argc) {
+      kstats_window = atoi(argv[++i]);
+      if (kstats_window < 1 || kstats_window > 600000) usage();
+    }
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
     else usage();
   }
@@ -222,6 +230,11 @@ int main(int argc, char** argv) {
   vm::reserve_all();
   install_signal_handlers();
   install_seccomp();
+  // Opt-in kqueue/kevent diagnostics, enabled after all kernel startup work so the report
+  // covers the guest's run only. --kstats-window writes one aggregate report and returns;
+  // the harness owns the process lifetime.
+  if (kstats_window) kevent::diag_start_window(static_cast<uint32_t>(kstats_window));
+  else if (kstats) kevent::diag_enable();
   char* gargv[64];
   int gargc = 0;
   for (int k = i; k < argc && gargc < 63; ++k) gargv[gargc++] = argv[k];

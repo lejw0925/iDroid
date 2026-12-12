@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <new>
 #include <climits>
 #include <cstring>
@@ -243,10 +244,12 @@ uint64_t ns_to_abs(uint64_t ns) { return ns * commpage::kTimebaseDenom / commpag
 
 void signal_kq(int kq);
 
-// Called with g_lock held when a knote's condition becomes true.
-void activate(int i) {
+// Called with g_lock held when a knote's condition becomes true. `source` is only for the
+// opt-in diagnostics: which event path activated it.
+void activate(int i, DiagSource source) {
   Knote& k = g_knotes[i];
   if (!k.used) return;
+  diag_note_activate(k.kev.filter, k.kq, source);
   k.active = true;
   k.activations++;
   if (!k.enabled) return;
@@ -283,7 +286,7 @@ void port_ready(uint64_t cookie) {
          i, k.used, (unsigned long long)k.kev.ident, k.kev.filter, k.enabled, k.kev.flags, k.kq,
          (unsigned long long)q.wl_id, q.servicing, q.servicer, q.requested, q.owner);
   }
-  activate(i);
+  activate(i, DiagSource::kPort);
 }
 
 void set_sock_connecting(int fd, bool v) {
@@ -361,7 +364,7 @@ void* epoll_main(void*) {
         } else if (k.kev.filter == EVFILT_READ ? (events & (EPOLLHUP | EPOLLRDHUP)) : (events & EPOLLHUP)) {
           k.kev.flags |= EV_EOF;
         }
-        activate(j);
+        activate(j, DiagSource::kEpoll);
       }
       update_epoll(fd);
     }
@@ -412,15 +415,20 @@ void detach_knote(int i) {
 // The thread holding a workloop's drain lock right now (0: free), read from the dispatch
 // queue state its thread request names (low 32 bits: owner port | DLOCK bits).
 uint32_t wl_lock_owner(int kq) {
+  const bool stats = diag_on();
+  uint32_t scanned = 0;
   for (uint16_t cur = g_kqs[kq].knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
+    if (stats) ++scanned;
     Knote& k = g_knotes[cur - 1];
     if (k.kev.filter == EVFILT_WORKLOOP && (k.kev.fflags & NOTE_WL_THREAD_REQUEST) && k.kev.ext[1]) {
       uint64_t cur_v;
       memcpy(&cur_v, reinterpret_cast<void*>(k.kev.ext[1]), 8);
       uint32_t o = static_cast<uint32_t>(cur_v) & ~3u;
+      if (stats) diag_note_wl_owner_scan(kq, scanned);
       return o ? (o | 3u) : 0;
     }
   }
+  if (stats) diag_note_wl_owner_scan(kq, scanned);
   return 0;
 }
 
@@ -472,7 +480,7 @@ void* timer_main(void*) {
             k.fired += 1;
             k.deadline = 0;
           }
-          activate(i);
+          activate(i, DiagSource::kTimer);
         }
         if (k.deadline && k.deadline < next) next = k.deadline;
       }
@@ -519,7 +527,7 @@ void proc_check(int i) {
   notes &= (k.kev.fflags | NOTE_EXIT);  // exit is always reported
   if (!notes) return;
   k.p_pending |= notes;
-  activate(i);
+  activate(i, DiagSource::kProc);
 }
 
 pthread_t g_proc_thread;
@@ -592,14 +600,21 @@ void timer_set(Knote& k) {
 }
 
 int find(int kq, uint64_t ident, int16_t filter, uint64_t udata, bool udata_specific) {
+  const bool stats = diag_on();
+  uint32_t scanned = 0;
+  int hit = -1;
   for (uint16_t cur = g_kqs[kq].knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
+    if (stats) ++scanned;
     int i = cur - 1;
     Knote& k = g_knotes[i];
     if (!k.dying && k.kev.ident == ident && k.kev.filter == filter &&
-        (!udata_specific || k.kev.udata == udata))
-      return i;
+        (!udata_specific || k.kev.udata == udata)) {
+      hit = i;
+      break;
+    }
   }
-  return -1;
+  if (stats) diag_note_find(kq, scanned);
+  return hit;
 }
 
 void drop(int i) {
@@ -695,7 +710,7 @@ int apply(int kq, const Kev& c) {
         if (is_sock_connecting(static_cast<int>(c.ident))) epoll_arm(i);
         break;
       case EVFILT_USER:
-        if (c.fflags & NOTE_TRIGGER) activate(i);
+        if (c.fflags & NOTE_TRIGGER) activate(i, DiagSource::kUser);
         break;
       case EVFILT_PROC: {
         uint32_t execs, forks;
@@ -710,7 +725,7 @@ int apply(int kq, const Kev& c) {
         k.p_status = status;
         if (exited) {
           k.p_pending = NOTE_EXIT;
-          activate(i);
+          activate(i, DiagSource::kProc);
         }
         break;
       }
@@ -743,7 +758,7 @@ int apply(int kq, const Kev& c) {
     if (ctrl == 0x40000000u) k.kev.fflags &= ff;        // NOTE_FFAND
     else if (ctrl == 0x80000000u) k.kev.fflags |= ff;   // NOTE_FFOR
     else if (ctrl == 0xc0000000u) k.kev.fflags = ff;    // NOTE_FFCOPY
-    if (c.fflags & NOTE_TRIGGER) activate(i);
+    if (c.fflags & NOTE_TRIGGER) activate(i, DiagSource::kUser);
   }
   if (c.flags & EV_DISABLE) k.enabled = false;
   if (c.flags & EV_ENABLE) {
@@ -758,7 +773,7 @@ int apply(int kq, const Kev& c) {
       g_lock.lock();
       if (ready) k.active = true;
     }
-    if (k.active) activate(i);
+    if (k.active) activate(i, DiagSource::kOther);
   }
   return 0;
 }
@@ -904,7 +919,10 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
       k.active = false;
       break;
   }
-  if (k.kev.filter == EVFILT_WORKLOOP) return true;
+  if (k.kev.filter == EVFILT_WORKLOOP) {
+    diag_note_produce(k.kev.filter, k.kq);
+    return true;
+  }
   constexpr uint16_t kDispatch2 = EV_DISPATCH | EV_UDATA_SPECIFIC;
   if ((k.kev.flags & EV_ONESHOT) && (k.kev.flags & kDispatch2) != kDispatch2) {
     drop(i);
@@ -915,14 +933,18 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
              (k.kev.filter == EVFILT_SOCK && is_sock_connecting(static_cast<int>(k.kev.ident)))) {
     epoll_arm(i);
   }
+  diag_note_produce(k.kev.filter, k.kq);
   return true;
 }
 
 int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom, bool stack_data,
             int manager = -1) {
+  const bool stats = diag_on();
   int cands[128];
   int nc = 0;
+  uint32_t scanned = 0;
   for (uint16_t cur = g_kqs[kq].knote_head; cur && nc < 128; cur = g_knotes[cur - 1].kq_next) {
+    if (stats) ++scanned;
     int i = cur - 1;
     Knote& k = g_knotes[i];
     if (!k.enabled || !k.active || k.busy) continue;
@@ -931,6 +953,7 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
   }
   int n = 0;
   for (int ci = 0; ci < nc && n < max; ++ci) {
+    if (stats) ++scanned;
     int i = cands[ci];
     Knote& k = g_knotes[i];
     if (!k.used || k.kq != kq || !k.enabled || !k.active || k.busy) continue;
@@ -944,8 +967,14 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
       g_busy_seq.fetch_add(1, std::memory_order_release);
       queue_wake(&g_busy_seq, true);
     }
-    if (got) { g_knotes[i].delivered++; record('E', kq, out[n]); ++n; }
+    if (got) {
+      g_knotes[i].delivered++;
+      record('E', kq, out[n]);
+      if (stats) diag_note_delivered(out[n].filter, kq);
+      ++n;
+    }
   }
+  if (stats) diag_note_collect(kq, scanned, static_cast<uint32_t>(n));
   return n;
 }
 
@@ -960,6 +989,7 @@ int workq_kq() {
   if (g_workq_kq < 0) {
     for (int i = 0; i < kMaxKqs; ++i)
       if (!g_kqs[i].used) {
+        diag_forget_kq(i);
         g_kqs[i].used = true;
         g_kqs[i].workq = true;
         g_kqs[i].fd = -1;
@@ -1027,6 +1057,7 @@ int reclaim_workloops() {
     if (q.held || q.servicing || q.requested || q.owner || q.knote_head) continue;
     q.used = false;
     q.wl_id = 0;
+    diag_forget_kq(i);
     ++freed;
   }
   if (freed > 0) wl_hash_rebuild();
@@ -1046,6 +1077,7 @@ int find_workloop(uint64_t id, bool create) {
     if (pass == 1 && reclaim_workloops() == 0) break;
     for (int i = 0; i < kMaxKqs; ++i) {
       if (g_kqs[i].used) continue;
+      diag_forget_kq(i);
       Kq& q = g_kqs[i];
       q.used = true;
       q.workq = false;
@@ -1144,7 +1176,7 @@ int apply_workloop(int kq, const Kev& c) {
     g_knotes[i].enabled = true;
     if ((static_cast<uint32_t>(c.qos) >> 8) & 0x3fff) {
       q.wl_qos = c.qos;
-      activate(i);
+      activate(i, DiagSource::kWorkloop);
     } else {
       // No QoS: the request stays registered but drives no thread (libdispatch parks it
       // this way when a sync owner took the queue).
@@ -1212,6 +1244,7 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
                      uint32_t thread) {
   KevHold h;
   int kq = find_workloop(id, true);
+  if (diag_on()) diag_note_wl_id(kq, id);
   // One servicer at a time: another thread finds nothing to do. Its request is spent
   // (the servicer rescans for work when it finishes), or later activations would see
   // a request outstanding forever and never ask for a thread. Its changes still apply:
@@ -1244,6 +1277,8 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
     memcpy(reinterpret_cast<void*>(list), evs, static_cast<size_t>(nerr) * 72);
     memcpy(reinterpret_cast<void*>(list - 8), &id, 8);
     *data_left = data_size;
+    diag_note_wl_collect(kq, static_cast<uint32_t>(nchanges), static_cast<uint32_t>(nerr), 0,
+                         static_cast<uint32_t>(nerr), returning);
     return nerr;
   }
   // The servicer is known before collecting: producing an event may drop g_lock, and a
@@ -1264,14 +1299,19 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
     }
   }
   g_collecting_thread = thread;
+  const bool stats = diag_on();
   int n = nerr + collect(kq, evs + nerr, 16 - nerr, &top, data_buf, true);
   g_collecting_thread = 0;
   for (int j = 0; j < nheld; ++j) g_knotes[held[j]].enabled = true;
   q.servicing = n > 0;
   q.servicer = n > 0 ? thread : 0;
+  uint32_t rescan_scans = 0;
+  bool rescanned = false;
   if (n == 0 && !q.requested && !q.owner && !wl_lock_owner(kq)) {
     // Work that arrived while it was being served gets a new thread.
+    rescanned = true;
     for (uint16_t cur = q.knote_head; cur; cur = g_knotes[cur - 1].kq_next) {
+      if (stats) ++rescan_scans;
       Knote& k = g_knotes[cur - 1];
       if (k.enabled && k.active) {
         q.requested = true;
@@ -1280,6 +1320,10 @@ int workloop_collect(uint64_t id, uint64_t changes, int nchanges, uint64_t list,
       }
     }
   }
+  diag_note_wl_collect(kq, static_cast<uint32_t>(nchanges), static_cast<uint32_t>(n),
+                       static_cast<uint32_t>(n > nerr ? n - nerr : 0),
+                       static_cast<uint32_t>(nerr), returning);
+  if (rescanned && stats) diag_note_wl_rescan(kq, rescan_scans);
   memcpy(reinterpret_cast<void*>(list), evs, static_cast<size_t>(n) * 72);
   memcpy(reinterpret_cast<void*>(list - 8), &id, 8);  // kqueue_id_t before the list
   *data_left = top - data_buf;
@@ -1343,6 +1387,7 @@ void fd_closed(int fd) {
 }
 
 void reset_after_fork() {
+  diag_reset_after_fork(g_kq_end);
   new (&g_lock) Lock();
   g_kev_wakes = nullptr;
   g_busy_waiters = 0;
@@ -1391,6 +1436,7 @@ trap::Sys kqueue_create() {
     if (g_kqs[i].used) continue;
     int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (fd < 0) return trap::Sys::fail(d::EMFILE_);
+    diag_forget_kq(i);
     g_kqs[i].used = true;
     g_kqs[i].workq = false;
     g_kqs[i].fd = fd;
@@ -1537,6 +1583,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
       return trap::Sys::ok(static_cast<uint64_t>(n));
     }
     if (!will_wait) return trap::Sys::ok(0);
+    diag_note_collect_wait(kq);
     struct timespec rel, *tp = nullptr;
     if (timeout_ns > 0) {
       struct timespec now;
@@ -1622,6 +1669,49 @@ void dump_recent() {
          (unsigned long long)r.ident, r.filter, r.flags, r.fflags, (unsigned long long)r.udata, r.err,
          r.what == 'd' ? " (no such knote)" : "");
   }
+}
+
+namespace {
+struct DiagWindow {
+  uint32_t ms;
+};
+
+// The one-shot reporter (--kstats-window): normal thread context, no signal handler, no
+// process exit. It writes the aggregate report and returns; the caller ends the bounded
+// run. It is created only in the first process and does not survive fork.
+void* diag_window_main(void* p) {
+  uint32_t ms = static_cast<DiagWindow*>(p)->ms;
+  delete static_cast<DiagWindow*>(p);
+  struct timespec ts{static_cast<time_t>(ms / 1000), static_cast<long>(ms % 1000) * 1000000};
+  while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+  diag_report();
+  return nullptr;
+}
+}  // namespace
+
+void diag_report() {
+  if (!diag_on()) return;
+  // Written once by the reporter thread; a static buffer keeps it off small stacks.
+  static char buf[32768];
+  size_t n = diag_format(buf, sizeof buf);
+  if (!n) return;
+  ssize_t ignored = write(kLogFd, buf, n);
+  (void)ignored;
+}
+
+void diag_start_window(uint32_t ms) {
+  diag_enable();
+  auto* w = new DiagWindow{ms};
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&attr, 64 * 1024);
+  pthread_t t;
+  if (pthread_create(&t, &attr, diag_window_main, w) != 0) {
+    delete w;
+    logf("ikernel: kstats: could not start the reporter thread");
+  }
+  pthread_attr_destroy(&attr);
 }
 
 }  // namespace idroid::kevent
