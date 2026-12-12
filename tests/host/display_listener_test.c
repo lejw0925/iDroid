@@ -100,8 +100,12 @@ static inline int sched_getaffinity(int pid, size_t size, cpu_set_t* set) {
 
 // ---- the Android pieces display.c links against, in as much as the listener needs them ----
 
+static int g_error_logs;  // display-link failure lines, for the no-log-spam check
+
 int __android_log_print(int prio, const char* tag, const char* fmt, ...) {
   (void)prio;
+  if (strstr(fmt, "display link:") && (strstr(fmt, "cannot") || strstr(fmt, "accept:")))
+    __atomic_add_fetch(&g_error_logs, 1, __ATOMIC_RELAXED);
   va_list args;
   va_start(args, fmt);
   fprintf(stderr, "%s: ", tag);
@@ -394,8 +398,8 @@ static int shim_accept4(int fd, struct sockaddr* addr, socklen_t* len, int flags
   (void)flags;
   if (!g_listen_shim) return accept(fd, addr, len);
   accept_note();
-  if (g_accept_fatal) {
-    g_accept_fatal = 0;
+  if (g_accept_fatal > 0) {
+    --g_accept_fatal;
     const int error = EBADF;
     host_drop(g_host_fd);
     errno = error;
@@ -417,11 +421,24 @@ static int shim_pthread_create(pthread_t* thread, const pthread_attr_t* attr, vo
   return pthread_create(thread, attr, start, arg);
 }
 
+// Record the listener's backoff requests instead of sleeping: the sequence is the check, and
+// the case must stay bounded no matter how many times the listener retries.
+static long g_waits_ms[16];
+static int g_waits;
+
+static int shim_nanosleep(const struct timespec* request, struct timespec* remaining) {
+  (void)remaining;
+  const long ms = (long)request->tv_sec * 1000 + request->tv_nsec / 1000000;
+  if (g_waits < (int)(sizeof g_waits_ms / sizeof g_waits_ms[0])) g_waits_ms[g_waits++] = ms;
+  return 0;
+}
+
 #define socket shim_socket
 #define bind shim_bind
 #define listen shim_listen
 #define accept4 shim_accept4
 #define pthread_create shim_pthread_create
+#define nanosleep shim_nanosleep
 
 #include "../../app/jni/display.c"
 
@@ -502,6 +519,7 @@ static void case_startup(void) {
   g_listen_failures = 1;
   pthread_t thread;
   if (pthread_create(&thread, NULL, listen_main, NULL) != 0) fail("listener thread not created");
+  if (!accept_calls_reached(1, 3000)) fail("listener gave up on a startup error");
   const int host = host_take(3000);
   if (host < 0) fail("listener gave up on a startup error");
   if (g_socket_failures != 0 || g_bind_failures != 0 || g_listen_failures != 0)
@@ -521,6 +539,36 @@ static void case_fatal_accept(void) {
   if (g_accept_fatal != 0) fail("accept EBADF was not injected");
   const int host = host_take(2000);
   if (host < 0) fail("listener did not listen again after EBADF");
+  expect_frame_released(host);
+  _exit(0);
+}
+
+// Repeated fatal accepts: every relisten must keep the delay growing to its 1 s cap and the
+// first log, not restart both at 50 ms and one line per iteration.
+static void case_fatal_backoff(void) {
+  static const long expected[] = {50, 100, 200, 400, 800, 1000, 1000};
+  const int failures = (int)(sizeof expected / sizeof expected[0]);
+  g_listen_shim = 1;
+  g_accept_fatal = failures;
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, listen_main, NULL) != 0) fail("listener thread not created");
+  if (!accept_calls_reached(failures + 1, 2000)) fail("listener did not recover from repeated EBADF");
+  if (g_accept_fatal != 0) fail("fatal accept failures not injected");
+  if (g_waits != failures) fail("unexpected number of backoff waits");
+  for (int i = 0; i < failures; ++i) {
+    if (g_waits_ms[i] == expected[i]) continue;
+    fprintf(stderr, "display_listener_test: waits");
+    for (int j = 0; j < g_waits; ++j) fprintf(stderr, " %ld", g_waits_ms[j]);
+    fprintf(stderr, ", logs %d\n", __atomic_load_n(&g_error_logs, __ATOMIC_RELAXED));
+    fail("backoff is not the capped 50..1000 sequence");
+  }
+  if (__atomic_load_n(&g_error_logs, __ATOMIC_RELAXED) != 1)
+    fail("repeated fatal accepts logged more than once");
+  fprintf(stderr, "display_listener_test: backoff waits");
+  for (int i = 0; i < failures; ++i) fprintf(stderr, " %ld", g_waits_ms[i]);
+  fprintf(stderr, " ms; logs %d\n", __atomic_load_n(&g_error_logs, __ATOMIC_RELAXED));
+  const int host = host_take(2000);
+  if (host < 0) fail("no host connection after repeated EBADF");
   expect_frame_released(host);
   _exit(0);
 }
@@ -548,6 +596,7 @@ int main(void) {
       {"transient accept", case_transient_accept},
       {"startup", case_startup},
       {"fatal accept", case_fatal_accept},
+      {"fatal backoff", case_fatal_backoff},
       {"thread create", case_thread_create},
   };
   int failed = 0;

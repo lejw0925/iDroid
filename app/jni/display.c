@@ -668,7 +668,10 @@ static void pin_to_perf_cores(void) {
 static void listen_wait(unsigned* wait_ms) {
   const struct timespec pause = {*wait_ms / 1000, (long)(*wait_ms % 1000) * 1000000L};
   nanosleep(&pause, NULL);
-  if (*wait_ms < 1000) *wait_ms *= 2;
+  if (*wait_ms < 1000) {
+    *wait_ms *= 2;
+    if (*wait_ms > 1000) *wait_ms = 1000;
+  }
 }
 
 // These say "not this moment", not "this listening socket is unusable".
@@ -703,8 +706,8 @@ static void* listen_main(void* arg) {
       listen_wait(&wait_ms);
       continue;
     }
-    reported = 0;
-    wait_ms = 50;
+    // The wait and the reported flag survive a fatal accept's relisten: only a served
+    // connection is a fresh start, so repeated fatal accepts back off and log once.
     for (;;) {
       int fd = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
       if (fd < 0) {
@@ -719,7 +722,10 @@ static void* listen_main(void* arg) {
         }
         // The listening socket itself can take no more connections: make a new one. The link
         // is the app's only way to the panel, so even this is recovered rather than fatal.
-        LOGI("display link: cannot accept: %s; listening again", strerror(errno));
+        if (!reported) {
+          LOGI("display link: cannot accept: %s; listening again", strerror(errno));
+          reported = 1;
+        }
         break;
       }
       reported = 0;
