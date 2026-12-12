@@ -44,7 +44,7 @@ index bedce006e928deabdff22b3f6691574c50318a35..7ad5d7d5aa5c3960e2298f11b66521f7
  }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 704d78713f3d535bcd54ae95471ad11cf58e80d5..725eb39d135290060b81b5e5930ab833774397ac 100644
+index d6eada65c811d296d987216ea16f1ba0e2f3e754..c8f904fbdd22581766dea5cca81a24d1d0a90a27 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 @@ -163,7 +163,8 @@

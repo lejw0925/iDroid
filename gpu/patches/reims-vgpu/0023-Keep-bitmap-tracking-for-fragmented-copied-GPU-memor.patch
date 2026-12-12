@@ -9,7 +9,7 @@ Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
  1 file changed, 179 insertions(+), 49 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b251062118 100644
+index c8f904fbdd22581766dea5cca81a24d1d0a90a27..ec94270f93322f3ce31aa8809c59ad3fafa6d355 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 @@ -28,23 +28,21 @@
@@ -251,7 +251,7 @@ index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b2
      let clock = crate::os::OsClock::new();
      let began = clock.now_mono();
      let mut tally = Tally::default();
-@@ -1567,7 +1644,8 @@ mod tests {
+@@ -1574,7 +1651,8 @@ mod tests {
      }
  
      #[test]
@@ -261,7 +261,7 @@ index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b2
          let mut pages = chunks(3);
          let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
          let len = 3 * CHUNK;
-@@ -1585,7 +1663,10 @@ mod tests {
+@@ -1592,7 +1670,10 @@ mod tests {
          );
          used.add_ranges(&copied, true, 0, std::iter::once(1..2));
          let uses = used.take();
@@ -273,7 +273,7 @@ index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b2
          assert_eq!(
              uses[0]
                  .reads
-@@ -1593,22 +1674,68 @@ mod tests {
+@@ -1600,22 +1681,68 @@ mod tests {
                  .collect::<Vec<_>>(),
              [0..1, 2..3],
          );
@@ -345,7 +345,7 @@ index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b2
      #[test]
      fn a_full_shader_use_expands_a_local_blit_use() -> Result<(), &'static str> {
          let mut pages = chunks(2);
-@@ -1625,7 +1752,7 @@ mod tests {
+@@ -1632,7 +1759,7 @@ mod tests {
              let expected = if shader_writes {
                  Ranges::All
              } else {
@@ -354,7 +354,7 @@ index 725eb39d135290060b81b5e5930ab833774397ac..d8e6a57b1e6f0bba62c8df6731eeb0b2
              };
              assert_eq!(uses[0].writes, expected);
          }
-@@ -2154,7 +2281,10 @@ mod tests {
+@@ -2161,7 +2288,10 @@ mod tests {
              runs.add(chunk);
          }
          runs.add_run(4..7);
