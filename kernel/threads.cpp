@@ -351,6 +351,7 @@ void workloop_request(uint64_t id, int32_t qos) {
   uint32_t qos_bits = static_cast<uint32_t>((static_cast<uint32_t>(qos) >> 8) & 0x3fff);
   if (qos_bits) q = static_cast<uint32_t>(__builtin_ctz(qos_bits)) + 1;
   ILOG(kTrap, "  workq: workloop %#llx request qos %u", (unsigned long long)id, q);
+  kevent::diag_note_wl_request();
   Hold h(g_wq_lock);
   Request rq{0x00040000 | 0x00004000 | q | kFlagKevent | kFlagWorkloop, id};
   start_worker(rq);
@@ -375,6 +376,7 @@ void kevent_request(bool manager) {
   if (manager && g_manager_busy.load()) return;  // the busy manager collects on return
   bool expected = false;
   if (!g_kevent_requested[manager].compare_exchange_strong(expected, true)) return;
+  kevent::diag_note_kevent_request(manager);
   ILOG(kTrap, "  workq: kevent request%s", manager ? " (manager)" : "");
   Hold h(g_wq_lock);
   // The manager thread carries no QoS; a kevent thread runs at default QoS (4).

@@ -16,6 +16,7 @@
 #include <ctime>
 
 #include "commpage.h"
+#include "kevent.h"
 #include "gpu.h"
 #include "iosurface.h"
 #include "lock.h"
@@ -1487,10 +1488,15 @@ void* watch_main(void*) {
     int nbatch = 0;
     std::vector<uint64_t> overflow;
     uint32_t seq = 0;
+    uint32_t overflow_ports = 0;
+    uint32_t scanned_ports = 0;
+    bool overflow_pass = false;
     bool sleep_now = false;
     {
       IpcHold h;
       if (t.ring_overflow) {
+        overflow_pass = true;
+        scanned_ports = g->port_hi - 1;
         t.ring_overflow = false;
         for (uint32_t id = 1; id < g->port_hi; ++id) {
           const Port& p = g->ports[id];
@@ -1506,12 +1512,15 @@ void* watch_main(void*) {
           batch[nbatch++] = p.hook_cookie;
         }
       }
+      overflow_ports = static_cast<uint32_t>(overflow.size());
       if (overflow.empty() && nbatch == 0 && t.ring_head == t.ring_tail && !t.ring_overflow) {
         seq = t.events.load(std::memory_order_relaxed);
         t.waiters.fetch_add(1, std::memory_order_relaxed);
         sleep_now = true;
       }
     }
+    kevent::diag_note_watch(static_cast<uint32_t>(nbatch), overflow_ports, scanned_ports,
+                            overflow_pass);
     for (uint64_t c : overflow)
       if (g_hook) g_hook(c);
     for (int i = 0; i < nbatch; ++i)
