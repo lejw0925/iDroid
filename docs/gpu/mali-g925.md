@@ -1262,6 +1262,38 @@ The corrected series replayed against its pinned base. The viewport,
 layered rendering, attachment readback, and render-pass tests passed on
 lavapipe with validation enabled.
 
+## App Library vertical scrolling
+
+Signed Vivo APK 283 presented these results with the App Library category grid
+open. Each run sent 14 pairs of vertical swipes through the guest panel link,
+with 500 ms per swipe and 120 ms between swipes. The display reported a
+120 Hz period throughout the third run.
+
+| Run | Duration | Presented FPS | Median interval | P95 interval | Longest interval | GPU temperature |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 17.5 s | 61.4 | 16.6 ms | 25.0 ms | 66.6 ms | 61.2 to 85.9 °C |
+| 2 | 17.5 s | 63.6 | 16.6 ms | 25.0 ms | 69.3 ms | 74.0 to 95.0 °C |
+| 3, benchmark script | 17.5 s | 61.4 | 16.6 ms | 25.0 ms | 58.2 ms | 54.4 to 85.4 °C |
+
+Open App Library and run `gpu/perf/drag.sh library 14` to repeat the
+workload. The test uses guest touch coordinates because the Android swipe
+sequence could go back to the Home Screen during a run. The first full
+GPU host samples in the cool-start run already reported 60–64 frames per
+second. The three runs ended at Android thermal status 3, 4, and 3.
+
+In the first two runs the GPU host delivered a median of 61.4 and 63.4 frames
+per second, with zero reported display drops or release waits across the
+17 full samples in each run. The guest logged about 60–66 swaps per second.
+The rendering and submission rates account for most of the difference from
+the 120 Hz display rate. On the same APK, a separate Home Screen run presented
+115.1 FPS with an 8.4 ms P95 interval.
+
+A separate App Library trace measured 377 Vulkan submissions that included
+full-screen work. Their median GPU timestamp span was 13.1 ms, with every
+sample at or above the 8.33 ms cycle budget. The submissions included
+1170×2532, 1216×2560, and 152×322 render passes. These times cover whole
+submissions. Individual pass timing is needed to find the largest cost.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

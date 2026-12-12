@@ -1,13 +1,15 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# drag.sh [home|settings|flick|ends] [repeats]
+# drag.sh [home|settings|library|flick|ends] [repeats]
 # Drags between Home Screen pages or scrolls Settings. In flick mode each swipe takes a tenth
-# of a second. In ends mode, fixed-length sequences fling past the last and first pages. Prints
+# of a second. In ends mode, fixed-length sequences fling past the last and first pages.
+# In library mode, open App Library before running the script. Prints
 # what ikernel logged of its swaps meanwhile (--log frames), the frames SurfaceFlinger put on
 # the glass for the panel's layer, and the GPU's clock and load.
-# The drags go through Android's own input, as a finger's do: some vendors only raise their
-# refresh rate for this input. That takes root (`su`; adb's shell may not inject input).
+# The Home Screen and Settings drags go through Android input to raise the refresh rate on
+# some vendors. That takes root (`su`; adb's shell may not inject input). Library drags use
+# the guest panel link to keep the touch gestures inside App Library.
 # Swipe coordinates scale to the display. Set IDROID_SETTINGS_ICON="X Y" if Settings has
 # moved from its default position (coordinates normalized to the guest display).
 # IDROID_TARGET (scripts/device.sh) says whose system: the log read is that one's (app: the
@@ -18,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 mode=${1:-home}
 repeats=${2:-4}
 if [[ ! "$repeats" =~ ^[1-9][0-9]*$ || ( "$mode" = ends && $# -ge 2 ) ]]; then
-  echo "drag.sh: repeats must be a positive integer and apply to home, settings, or flick" >&2
+  echo "drag.sh: repeats must be a positive integer and apply to home, settings, library, or flick" >&2
   exit 2
 fi
 if [ "$mode" = settings ]; then
@@ -49,7 +51,11 @@ fi
 w=${BASH_REMATCH[1]} h=${BASH_REMATCH[2]}
 x() { echo $(($1 * w / 1220)); }
 y() { echo $(($1 * h / 2656)); }
-bash "$P" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2 key home sleep 1.5 > /dev/null || exit 1
+if [ "$mode" = library ]; then
+  bash "$P" wake > /dev/null || exit 1
+else
+  bash "$P" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2 key home sleep 1.5 > /dev/null || exit 1
+fi
 left="input swipe $(x 900) $(y 1328) $(x 300) $(y 1328)"
 right="input swipe $(x 300) $(y 1328) $(x 900) $(y 1328)"
 if [ "$mode" = settings ]; then
@@ -59,7 +65,7 @@ elif [ "$mode" = flick ]; then
   SW="for i in \$(seq $repeats); do $left 100; sleep 0.35; $right 100; sleep 0.35; done"
 elif [ "$mode" = ends ]; then
   SW="for i in 1 2 3; do $left 100; sleep 0.6; done; for i in 1 2 3 4; do $right 100; sleep 0.6; done"
-else
+elif [ "$mode" != library ]; then
   SW="for i in \$(seq $repeats); do input swipe $(x 1037) $(y 1328) $(x 183) $(y 1328) 500; input swipe $(x 183) $(y 1328) $(x 1037) $(y 1328) 500; done"
 fi
 L=$(adb shell "dumpsys SurfaceFlinger --list | grep -a -o 'iDroid panel#[0-9]*' | head -1")
@@ -96,7 +102,13 @@ if rootsh "[ -r $kgsl/gpuclk ] && [ -r $kgsl/gpubusy ]"; then
     awk 'NF==3{printf "%d/%d%% ", $1/1000000, ($3>0? 100*$2/$3 : 0)} END{print ""}' > "$OUT/kgsl.txt" &
   sampler=$!
 fi
-if ! rootsh "$SW"; then
+if [ "$mode" = library ]; then
+  gestures=()
+  for ((i = 0; i < repeats; ++i)); do
+    gestures+=(swipe 0.53 0.66 0.53 0.42 0.5 sleep 0.12 swipe 0.53 0.42 0.53 0.66 0.5 sleep 0.12)
+  done
+  bash "$P" "${gestures[@]}" > /dev/null || exit 1
+elif ! rootsh "$SW"; then
   echo "drag.sh: input failed" >&2
   exit 1
 fi

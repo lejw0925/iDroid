@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-12. The Vivo is running test APK 282 with the IOSurface row-layout fix and NEON camera frame copying. It booted the existing iOS volume with the Mali Vulkan driver and cooperative imageblock initialization.
+Updated 2026-12-12. The Vivo is running signed test APK 283 after merging upstream through `a41ef4e` in `9878dfe`. It booted the existing iOS volume with the Mali Vulkan driver and applied the v10 launch policy. The Linux packaging build reused the matching guest GPU bundle and the previous guest camera and installer binaries because the updated camera and installer sources require the iOS SDK.
 
 ## Objective
 
@@ -84,6 +84,10 @@ The real-device GPU tests covered triangle, compute, IOSurface readback, framebu
 
 ## Last measured state
 
+On version 283, three App Library runs presented 61.4–63.6 FPS for 17.5 seconds each. Their P95 was 25.0 ms and their longest intervals ranged from 58.2 to 69.3 ms. The Android display reported 120 Hz throughout the third run. The compositor was already submitting about 60–66 frames per second, and the first two runs reported zero GPU host display drops or release waits in every full sample. A separate Vulkan trace measured a 13.1 ms median across submissions with full-screen passes. See the [App Library capture](gpu/mali-g925.md#app-library-vertical-scrolling).
+
+Version 283 presented 115.1 FPS over 23.5 seconds on the Home Screen and 114.2 FPS over 17.0 seconds in Settings. Five Android background and foreground cycles resumed presenting and retained the asynchronous release-fence path on Android 15. The smoke test produced an empty Android crash log and retained the guest and GPU host processes.
+
 The Android camera bridge now copies 0° and 180° NV12 frames using ARM64 NEON. An ARM64 probe compared 1,058 outputs against a scalar reference, including rows that ended at a guard page. Two runs per build on the Vivo measured these median copy times.
 
 | Camera workload | Java | NEON |
@@ -117,7 +121,7 @@ Two sets of ten first-swipe captures linked presented buffers to the guest. Both
 
 Individual pass timings on 282 identified the final 1170×2532 render pass as the longest in eight matched second-page GPU submissions at 4.57–6.27 ms. The four timed blur copies took 1.18–1.25 ms. Raising the Mali stack floor to 650 MHz still produced two 41.6 ms presentation intervals in four swipes with the original signed APK. The regular 338 MHz floor was restored. See the [render pass timing](gpu/mali-g925.md#full-screen-compositor-pass-during-the-second-page-swipe) and [GPU clock comparison](gpu/mali-g925.md#temporary-gpu-frequency-floor-during-second-page-swipes).
 
-The diagnostic two-subpass Mali path passed the same basic framebuffer-fetch test as the one-subpass path. Four alternating sustained comparisons measured 112.4–114.4 FPS across both paths. The two-subpass path gave shorter intervals on the second idle-start swipe of each measured boot. Those windows included the end of the idle period. The original 282 APK is installed. See the [two-subpass experiment and pixel checks](gpu/mali-g925.md#comparing-one-and-two-vulkan-subpasses-on-mali).
+The diagnostic two-subpass Mali path passed the same basic framebuffer-fetch test as the one-subpass path. Four alternating sustained comparisons measured 112.4–114.4 FPS across both paths. The two-subpass path gave shorter intervals on the second idle-start swipe of each measured boot. Those windows included the end of the idle period. See the [two-subpass experiment and pixel checks](gpu/mali-g925.md#comparing-one-and-two-vulkan-subpasses-on-mali).
 
 Twenty follow-up swipes verified the loaded Home Screen icons and used only complete intervals within guest touch down and up. The one-subpass and two-subpass runs averaged 109.0 and 108.9 FPS. Each swipe had one interval of at least 24 ms. In the early waits of at least 12 ms, the final full-screen pass took a median of 6.00 and 5.97 ms respectively. The installed build retains the one-subpass path on Mali. See the [matched swipe comparison](gpu/mali-g925.md#two-subpass-comparison-after-the-icons-load).
 
@@ -175,10 +179,11 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 
 ## Next experiments
 
-1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
-2. Check how the renderer can identify Memoryless attachments whose pixels are never needed after a Vulkan pass ends. Test store elision using those lifetimes on the Vivo compositor. The standalone benchmark showed similar timings with ordinary and lazy allocations when stores were discarded.
-3. Characterize the camera's `R10Unorm_PACKED` attachment writes with a pixel readback before adding a Vulkan mapping. Track the separate compute pipeline refusals from the camera boot log.
-4. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
+1. Time individual Vulkan render passes during App Library scrolling and compare the large passes against a Home Screen capture at similar starting temperatures.
+2. Match late Settings guest submissions to the foreground guest's first transaction and the compositor wakeup. Confirm the displayed screen at the start of longer captures.
+3. Check how the renderer can identify Memoryless attachments whose pixels are never needed after a Vulkan pass ends. Test store elision using those lifetimes on the Vivo compositor. The standalone benchmark showed similar timings with ordinary and lazy allocations when stores were discarded.
+4. Characterize the camera's `R10Unorm_PACKED` attachment writes with a pixel readback before adding a Vulkan mapping. Track the separate compute pipeline refusals from the camera boot log.
+5. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing
 
@@ -199,7 +204,7 @@ To rotate the key, replace all four repository secrets together, update the fing
 
 At handoff time, the repository Actions permission endpoint reported `enabled: true`, but GitHub returned HTTP 422 saying that Actions was disabled when a workflow dispatch was attempted. Check the repository Actions settings and run both `APK` and `Test` from `main` before relying on CI artifacts. The local APK build and `apksigner verify --verbose` check passed with the same keystore.
 
-The installed Vivo test APK is local at `work/vivo/camera-shutter-a0a53aa/camera-native.apk` with SHA-256 `b9aced0bb1b9c7443b20a21d8d6bee5af70e70a4e37deafca4b1cf6f424c91ce`. Its `classes.dex` and `libidroidpanel.so` replace those of `work/vivo/render-pass-cache-f68dade/iosurface-fixed.apk`, SHA-256 `83ea93ce50bfce564f3f859c3ef5b84b20cedb1a9db4896a6bda2570311f510b`. The 282 baseline is at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. These builds carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
+The installed Vivo test APK is local at `work/vivo/upstream-a41ef4e/vivolab-283.apk` with SHA-256 `c83b0a7566696a27e15d27cc8329d16d8a30011329b6ca3b08e5c745e810ca0a`. The previous 282 camera APK is at `work/vivo/camera-shutter-a0a53aa/camera-native.apk` with SHA-256 `b9aced0bb1b9c7443b20a21d8d6bee5af70e70a4e37deafca4b1cf6f424c91ce`. Its `classes.dex` and `libidroidpanel.so` replace those of `work/vivo/render-pass-cache-f68dade/iosurface-fixed.apk`, SHA-256 `83ea93ce50bfce564f3f859c3ef5b84b20cedb1a9db4896a6bda2570311f510b`. The 282 baseline is at `work/vivo/blur-stages-bd9716d/translator-apk/vivolab-282.apk` with SHA-256 `60d5e00640fc86ddb49e6169d03f94bdc33699a9d7ed8cece57227566d3e3f7b`. The 281 comparison APK is at `work/vivo/upstream-45d4d35/vivolab-281.apk` with SHA-256 `7bb08aa420f3e29372d83cd33ed619ed99a20be1871cb1f6bdfc9963dd9d01a1`. These builds carry the Vivo test certificate with SHA-256 fingerprint `7B:9C:0C:D1:64:F1:54:E9:6A:5D:33:AD:86:62:E7:7D:CD:4F:3E:88:97:6C:C0:14:30:7E:70:D8:07:90:02:CA`.
 
 ## GitHub handoff checklist
 

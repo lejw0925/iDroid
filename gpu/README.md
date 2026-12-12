@@ -188,6 +188,7 @@ gpu/perf/cpu.sh                 # until it shows the system quiet (a few minutes
 gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls Settings,
                                 # `flick` flings the pages, `ends` flings past the last and first
 gpu/perf/drag.sh home 110       # about two minutes of repeated swipes
+gpu/perf/drag.sh library 14    # open App Library first, then run the vertical scroll test
 ```
 
 All three take `IDROID_TARGET`. With `app`, set `IDROID_PACKAGE` to select a local
@@ -202,7 +203,11 @@ estimates presentation timing from that layer's TimeStats histogram. The swipe
 coordinates scale to the display. If Settings has moved, set `IDROID_SETTINGS_ICON`
 to its center in normalized guest coordinates. For example, use
 `IDROID_SETTINGS_ICON="0.615 0.47" gpu/perf/drag.sh settings 16` on the tested Vivo layout.
-Pass a repeat count after `home`, `settings`, or `flick` to run a longer test.
+
+The library mode sends vertical gestures through the guest panel link. Confirm that App Library
+is visible before the run. On devices that raise the refresh rate only for native Android input,
+check the display mode when comparing this workload with Home Screen or Settings runs.
+Pass a repeat count after `home`, `settings`, `library`, or `flick` to run a longer test.
 The script needs root on devices where the ADB shell lacks input injection permission.
 
 For an idle-start swipe, enable ikernel's `--log frame-stages` and save the
