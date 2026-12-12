@@ -661,34 +661,74 @@ static void pin_to_perf_cores(void) {
   if (CPU_COUNT(&eff) > 0) sched_setaffinity(0, sizeof eff, &eff);
 }
 
+// The listener lives as long as the app: a startup call or an accept that failed because the
+// moment's resources were not there is waited out, never given up on. The wait starts short
+// (the host's relay retries every half second) and grows to a second, so a lasting shortage
+// does not spin.
+static void listen_wait(unsigned* wait_ms) {
+  const struct timespec pause = {*wait_ms / 1000, (long)(*wait_ms % 1000) * 1000000L};
+  nanosleep(&pause, NULL);
+  if (*wait_ms < 1000) *wait_ms *= 2;
+}
+
+// These say "not this moment", not "this listening socket is unusable".
+static int accept_retryable(int error) {
+  return error == EMFILE || error == ENFILE || error == ENOBUFS || error == ENOMEM ||
+         error == ECONNABORTED || error == EPROTO || error == EAGAIN;
+}
+
 static void* listen_main(void* arg) {
   (void)arg;
   setpriority(PRIO_PROCESS, 0, -8);
   pin_to_perf_cores();
   pthread_mutex_lock(&g_lock);
+  // This thread never returns, so the ADPF session it creates stays on a live thread.
   hint_init_for_tid((int32_t)syscall(SYS_gettid));
   pthread_mutex_unlock(&g_lock);
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
   const size_t n = strlen(IDROID_DISPLAY_LINK_NAME);
   memcpy(sa.sun_path + 1, IDROID_DISPLAY_LINK_NAME, n);
-  int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-  if (ls < 0 || bind(ls, (struct sockaddr*)&sa, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n)) != 0 ||
-      listen(ls, 1) != 0) {
-    LOGI("display link: cannot listen: %s", strerror(errno));
-    if (ls >= 0) close(ls);
-    return NULL;
-  }
+  unsigned wait_ms = 50;
+  int reported = 0;
   for (;;) {
-    int fd = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
-    if (fd < 0) {
-      if (errno == EINTR) continue;
-      break;
+    int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (ls < 0 || bind(ls, (struct sockaddr*)&sa, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n)) != 0 ||
+        listen(ls, 1) != 0) {
+      if (!reported) {
+        LOGI("display link: cannot listen: %s; trying again", strerror(errno));
+        reported = 1;
+      }
+      if (ls >= 0) close(ls);
+      listen_wait(&wait_ms);
+      continue;
     }
-    serve(fd);
+    reported = 0;
+    wait_ms = 50;
+    for (;;) {
+      int fd = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+      if (fd < 0) {
+        if (errno == EINTR) continue;
+        if (accept_retryable(errno)) {
+          if (!reported) {
+            LOGI("display link: accept: %s; waiting", strerror(errno));
+            reported = 1;
+          }
+          listen_wait(&wait_ms);
+          continue;
+        }
+        // The listening socket itself can take no more connections: make a new one. The link
+        // is the app's only way to the panel, so even this is recovered rather than fatal.
+        LOGI("display link: cannot accept: %s; listening again", strerror(errno));
+        break;
+      }
+      reported = 0;
+      wait_ms = 50;
+      serve(fd);
+    }
+    close(ls);
+    listen_wait(&wait_ms);
   }
-  close(ls);
-  return NULL;
 }
 
 // The surface the layer lies on (null: none), from the panel's view.
@@ -726,12 +766,13 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
   g_on_screen = 0;
   send_showing();
   if (!g_started) {
-    g_started = 1;
     pthread_t t;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&t, &attr, listen_main, NULL);
+    // Only a thread that exists counts as started: if the process cannot make one now, the
+    // next surface asks again instead of the link being given up on for the app's whole life.
+    if (pthread_create(&t, &attr, listen_main, NULL) == 0) g_started = 1;
     pthread_attr_destroy(&attr);
   }
   pthread_mutex_unlock(&g_lock);
