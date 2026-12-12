@@ -15,10 +15,12 @@ Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
  .../src/render_encoder.rs                     |  71 +-
  .../metal2vulkan-runtime/src/render_pass.rs   |   5 +
  .../metal2vulkan-runtime/src/tests/arrays.rs  |  37 +-
+ crates/metal2vulkan-runtime/src/tests/draw.rs |   2 +-
  .../metal2vulkan-runtime/src/tests/floor.rs   | 214 +++--
+ .../metal2vulkan-runtime/src/tests/layered.rs |   2 +-
  .../src/tests/viewports.rs                    |  15 +-
  .../profiles/runtime-floor.json               |   4 -
- 13 files changed, 1353 insertions(+), 381 deletions(-)
+ 15 files changed, 1355 insertions(+), 383 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/dummies.rs
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
@@ -2098,6 +2100,19 @@ index ecc34d18a14bea646f2938679f31ec18086e1222..62725f66c3e31f07bfcc9e3faa0e8db3
                  let after = memory_in_use(&instance, physical.raw());
                  // SAFETY: nothing used the set; destroying the pool frees it.
                  unsafe { core.device.destroy_descriptor_pool(pool, None) };
+diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
+index 7713e3b270a2528dbd577b078f5812fd360121d5..cdd8535088a509dca59160f752ac45bca0c8556f 100644
+--- a/crates/metal2vulkan-runtime/src/tests/draw.rs
++++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
+@@ -593,7 +593,7 @@ pub(crate) mod on_device {
+                 draw(encoder.draw_primitives(PrimitiveType::Triangle, 6, 3, 1, 0));
+             }
+             // Through several, the function selecting none: viewport 0, past the range.
+-            if device.core().multi_viewport {
++            if device.core().viewports {
+                 draw(encoder.set_viewports(&[past[0].1, at(0.0, 0.0, side, side)]));
+                 draw(encoder.draw_primitives(PrimitiveType::Triangle, 6, 3, 1, 0));
+             } else {
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
 index db8463d2221b323fdd7579a629e073d66c2cdf01..57e0e6d5022db6c8cbe9969bcd85ed3c15fc74cb 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
@@ -2457,6 +2472,19 @@ index db8463d2221b323fdd7579a629e073d66c2cdf01..57e0e6d5022db6c8cbe9969bcd85ed3c
              VkFeature::MultiViewport,
          ),
          (
+diff --git a/crates/metal2vulkan-runtime/src/tests/layered.rs b/crates/metal2vulkan-runtime/src/tests/layered.rs
+index 4bb49003e556daca9f90c35d4cffa091dab6229c..93cdda4fea47c5be8b0453875ee4b0811f5f7211 100644
+--- a/crates/metal2vulkan-runtime/src/tests/layered.rs
++++ b/crates/metal2vulkan-runtime/src/tests/layered.rs
+@@ -270,7 +270,7 @@ mod on_device {
+         ok(encoder.set_render_pipeline_state(state));
+         ok(encoder.set_vertex_buffer(Some(&positions), 0, 0));
+         ok(encoder.set_vertex_buffer(Some(&indices), 0, 1));
+-        if !device.core().multi_viewport {
++        if !device.core().viewports {
+             encoder.end_encoding();
+             return 0;
+         }
 diff --git a/crates/metal2vulkan-runtime/src/tests/viewports.rs b/crates/metal2vulkan-runtime/src/tests/viewports.rs
 index 558fe312d035dacfa9bfa17e546d24f0272846fe..476df2264d5f369a7327a7e6b89443ff255df645 100644
 --- a/crates/metal2vulkan-runtime/src/tests/viewports.rs

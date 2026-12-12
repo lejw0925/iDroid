@@ -1192,6 +1192,41 @@ within 0.010 ms in each run. The P95 was higher in both discard modes than
 in the ordinary store mode. A runtime change still needs to account for
 encoder interruptions and be measured on the translated Home Screen pass.
 
+#### Reusing render-pass objects for interrupted encoders
+
+When barrier or copy work splits an encoder, reopening its Vulkan render
+pass with `LOAD` preserves the earlier draws. The candidate cached that
+second render-pass object alongside the opening object. It retained the
+existing attachment stores and acquired both objects before recording the
+pass. A lavapipe test with the Khronos validation layer checked pixel
+readback across interruptions on the feedback-loop path.
+
+The Vivo ran two boots per build in baseline, candidate, candidate,
+baseline order. The signed candidate APK differed only in
+`libreims_vgpu.so` among its installed contents. Each capture began with
+the loaded first Home Screen page and used `gpu/perf/drag.sh home 38`.
+SurfaceFlinger reported the intervals below.
+
+| Run | Duration | Presented FPS | P95 interval | Longest interval |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline 1 | 40.5 s | 114.4 | 8.5 ms | 108.2 ms |
+| Candidate 1 | 40.6 s | 114.4 | 8.5 ms | 99.8 ms |
+| Candidate 2 | 40.5 s | 114.4 | 8.5 ms | 108.2 ms |
+| Baseline 2 | 40.6 s | 114.6 | 8.5 ms | 124.8 ms |
+
+All four maxima came from the first recorded interval. With one second
+trimmed from each end, the baseline runs presented at 115.4 and 115.1 FPS.
+The candidate runs presented at 115.2 and 115.0 FPS. The longest remaining
+interval was about 25 ms in every run. All four Android crash logs were empty,
+and SpringBoard and the GPU host kept their PIDs during each swipe run. The
+release omits the experimental cache.
+
+The Mali patch also used a stale capability field in the viewport bounds and
+layered rendering tests, which stopped the Vulkan device tests from compiling.
+The corrected series replayed against its pinned base. The viewport,
+layered rendering, attachment readback, and render-pass tests passed on
+lavapipe with validation enabled.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry
