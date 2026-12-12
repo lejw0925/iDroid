@@ -1112,6 +1112,56 @@ presented at 114.1 FPS with an 8.4 ms P95 interval and an empty crash
 buffer. The longest interval was 99.9 ms at the start of the captured
 history.
 
+#### Discarding pass-local colour attachments on Mali
+
+The full-screen pass in the second-page swipe binds two Memoryless colour
+attachments of formats RGBA16Float and R32Float. Both specify `DontCare` for
+load and store. The runtime clears those loads for framebuffer fetch and
+uses `STORE` so it can reload the attachments if it interrupts rendering.
+A diagnostic build kept the clear and used Vulkan `DONT_CARE` for the
+store on Memoryless colour attachments with both Metal actions set to
+`DontCare`. It kept the ordinary image allocation and logged interruptions
+of affected passes. Vulkan permits the driver to discard these pixels
+after the render pass. [Vulkan attachment store operations](https://docs.vulkan.org/refpages/latest/refpages/source/VkAttachmentStoreOp.html)
+
+A standalone Vulkan probe created 1170×2532 RGBA16Float and R32Float
+colour/input images. Both accepted `TRANSIENT_ATTACHMENT` and bound
+successfully to the driver's lazily allocated memory type. Without
+transient usage, their supported memory types excluded lazy memory.
+The driver advertised no `VK_KHR_performance_query` or pipeline statistics
+queries. Perfetto exposed GPU memory accounting, and the MediaTek GED
+trace recorded fragment, tiler, and compute load across the GPU. These
+samples cannot attribute external-memory writes to the compositor.
+
+One boot per setting completed five 500 ms swipes after the icons loaded and
+the display had been idle for 12 seconds. The same signed diagnostic APK
+ran both settings, toggled by a GPU host argument. Its SHA-256 is
+`2a3dd66b5d9dd19eaf0e1764c16b96031dda0c650ae9e191474f6345df2b1c17`.
+A separate attempt with discard enabled stayed on the Apple logo during
+the warmup window. Another boot reached the Home Screen with that setting.
+The cause of the failed startup is unconfirmed.
+
+| Store operation | Presented FPS during touch | P95 interval | Longest interval | Median final pass in early waits ≥12 ms |
+| --- | ---: | ---: | ---: | ---: |
+| STORE | 108.1 | 16.6 ms | 58.2 ms | 6.08 ms (4 matched) |
+| DONT_CARE | 110.3 | 8.6 ms | 41.6 ms | 5.77 ms (4 matched) |
+
+All ten swipes had an interval of at least 24 ms. The two completed boots
+kept their backboardd, SpringBoard and GPU host PIDs and had empty Android
+crash logs. The discard trace recorded two eligible attachments on 2,712
+full-screen passes and logged zero interruptions of those passes. The
+1170×2532 framebuffer-fetch check found zero mismatched pixels across three
+rounds per setting with Memoryless scratch attachments and another three
+rounds with Private scratch attachments. The log verified that the
+discard setting reached only the Memoryless test case. The installed APK
+was restored to the original signed 282 package.
+
+The test leaves two questions open. An encoder that interrupts and reloads
+its rendering still needs its scratch pixels, so general use requires
+preserving them or proving the encoder completes in a single Vulkan pass.
+The small timing sample also leaves the effect of marking images
+`TRANSIENT_ATTACHMENT` and allocating them lazily unmeasured on Vivo.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

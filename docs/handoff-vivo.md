@@ -13,7 +13,18 @@ The objective is still open. The sustained measurements so far fall short of 120
 - Device V2419A, Vivo X200 Pro mini, Android 15, MT6991, Mali-G925-Immortalis MC12, vendor Vulkan r49p1.
 - Guest firmware iOS 27.2.1, build 24B156, device identifier iPhone14,7.
 - The prepared firmware archive was exported with root to `/data/local/tmp/idroid-firmware-backup/24B156-prepared.tar` on the Vivo. The last verified size was 22,601,470,464 bytes and the mode was 0600.
+- The archive passed its SHA-256 check and extracted into a fresh app-owned directory on the Vivo. An independent ikernel using the restored root loaded dyld and libSystem and ran the signed `hello` guest to exit 0. The active installation stayed in use and the test directory was removed. A full SpringBoard boot from the restored copy remains unverified.
 - Firmware binaries, shared caches, device trees, and extracted Apple material must stay off GitHub. Restore the archive to a replacement device only after checking its hash and available storage.
+
+The tested archive contains `root/`, `firmware/`, and `disks/`. For a
+smoke check on this rooted Vivo, copy it into a new directory under
+`files/dev/` using `run-as dev.idroid.panel.vivolab` for the extraction.
+The root ADB shell reads the archive, and the app account owns the extracted
+files. From that same app account, run the development ikernel with
+`--root STAGE/root --scratch STAGE/run --panel-port 0 /usr/local/bin/restore-hello`.
+Put the built and signed `build/guest/hello` at
+`STAGE/root/usr/local/bin/restore-hello` first. Use an absolute path for
+`STAGE` and create its `run` directory before launching ikernel.
 
 ## Delivered code
 
@@ -66,6 +77,8 @@ The diagnostic two-subpass Mali path passed the same basic framebuffer-fetch tes
 
 Twenty follow-up swipes verified the loaded Home Screen icons and used only complete intervals within guest touch down and up. The one-subpass and two-subpass runs averaged 109.0 and 108.9 FPS. Each swipe had one interval of at least 24 ms. In the early waits of at least 12 ms, the final full-screen pass took a median of 6.00 and 5.97 ms respectively. The installed build retains the one-subpass path on Mali. See the [matched swipe comparison](gpu/mali-g925.md#two-subpass-comparison-after-the-icons-load).
 
+One five-swipe run with Memoryless scratch attachment stores disabled measured a 5.77 ms median for the final pass during early GPU waits, compared with 6.08 ms in the baseline. Both runs still had a gap of at least 24 ms per swipe. The framebuffer-fetch readback passed, and one attempt with discard enabled stayed at the Apple logo. The installed build uses the original store operations. See the [scratch attachment experiment](gpu/mali-g925.md#discarding-pass-local-colour-attachments-on-mali).
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -117,7 +130,7 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 ## Next experiments
 
 1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
-2. Identify which draw groups account for the final 1170×2532 compositor pass. Use Vulkan counters or a replay that preserves the attachment loads and draw order. Match the first new frame to the preceding guest submissions and compare the isolated and on-device timings.
+2. Measure transient scratch attachments in an isolated Vulkan replay before changing their allocation in the runtime. Preserve attachment loads and draw order. Verify identical colour output with a render interruption as well as a single pass. The Vivo driver's available counters measure whole-GPU load.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing
