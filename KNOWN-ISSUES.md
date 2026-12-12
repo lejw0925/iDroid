@@ -44,8 +44,11 @@ Still open in v0.5 and on `main`:
 - **Weather shows `--` for saved cities.** On the Vivo test build with DNS PR #651,
   Weather's local request signing fails with `AMSFairPlayGetHardwareInfo` error `-42184`
   and `AMSErrorDomain` code 12, reporting `Mescal Failed Failed to fetch hardware info`.
-  Beijing, Shanghai and Chongqing then fail to load their available datasets. The guest
-  DNS probe succeeds. Android location forwarding also remains unimplemented in this
+  Beijing, Shanghai and Chongqing then fail to load their available datasets. Temporarily
+  restoring the firmware's `fairplayd.H2` service leaves it unable to find
+  `com_apple_driver_FairPlayIOKit`, after which it exits. The launchd policy disables
+  that service because its hardware backend is absent. The guest DNS probe succeeds.
+  Android location forwarding also remains unimplemented in this
   build. The upstream Weather report is [#576](https://github.com/tiann/iDroid/issues/576).
 - **Photos draws a photo black at full size** (its thumbnail draws): #193.
 - **A large Unity game (星布谷地, `PetitPlanet`) opens, shows its notice and logs in, then cannot

@@ -1494,8 +1494,11 @@ The fresh guest DNS probe resolved Baidu and Bing with both `AF_INET` and
 `AF_UNSPEC`. Weather still failed its local request signature with
 `AMSFairPlayGetHardwareInfo` error `-42184` and `AMSErrorDomain` code 12.
 Saved Beijing, Shanghai and Chongqing locations then failed their dataset
-requests. The root cause below that hardware-information error remains
-unresolved. See the [handoff](../handoff-vivo.md#last-measured-state).
+requests. A subsequent temporary boot restored the firmware's `fairplayd.H2`
+service. It found no `com_apple_driver_FairPlayIOKit` backend and exited across
+four launch attempts. The signing dependency remains unavailable. The saved
+launchd cache and logging arguments were restored byte-for-byte after the test.
+See the [handoff](../handoff-vivo.md#last-measured-state).
 
 Local logs, APKs and captures are under `work/vivo/upstream-c53c65e/`, with
 the Weather trace under `work/vivo/weather/trace-288.log`.
