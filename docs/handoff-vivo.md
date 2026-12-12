@@ -4,9 +4,9 @@ Updated 2026-12-12. Vivo test APK 282 is installed and booted the existing iOS v
 
 ## Objective
 
-Continue improving iDroid on the rooted Vivo V2419A. The target is a usable iOS 27.2.1 environment with complete GPU support, fewer runtime failures, no avoidable stalls or crashes, higher measured performance, and frame pacing as close as the device can sustain at 120 Hz.
+Continue improving iDroid on the rooted Vivo V2419A. The requested targets are a usable iOS 27.2.1 environment with complete GPU support, no observed crashes or stalls in the tested workflows, a 100× performance improvement over the starting build, and stable 120 FPS presentation.
 
-The objective is still open. The last sustained measurement did not prove a stable 120 FPS or a 100x speedup. Do not report either target as achieved.
+The objective is still open. The sustained measurements so far fall short of 120 FPS, and the isolated GPU timing gains have yet to establish a 100× improvement over the starting build.
 
 ## Device and firmware
 
@@ -64,6 +64,8 @@ Individual pass timings on 282 identified the final 1170×2532 render pass as th
 
 The diagnostic two-subpass Mali path passed the same basic framebuffer-fetch test as the one-subpass path. Four alternating sustained comparisons measured 112.4–114.4 FPS across both paths. The two-subpass path gave shorter intervals on the second idle-start swipe of each measured boot. Those windows included the end of the idle period. The original 282 APK is installed. See the [two-subpass experiment and pixel checks](gpu/mali-g925.md#comparing-one-and-two-vulkan-subpasses-on-mali).
 
+Twenty follow-up swipes verified the loaded Home Screen icons and used only complete intervals within guest touch down and up. The one-subpass and two-subpass runs averaged 109.0 and 108.9 FPS. Each swipe had one interval of at least 24 ms. In the early waits of at least 12 ms, the final full-screen pass took a median of 6.00 and 5.97 ms respectively. The installed build retains the one-subpass path on Mali. See the [matched swipe comparison](gpu/mali-g925.md#two-subpass-comparison-after-the-icons-load).
+
 After the upstream v0.5 integration, an earlier version 281 run presented 113.4 FPS over 117.4 seconds of Home Screen swipes with an 8.7 ms P95 interval and an 83.2 ms longest interval. Five Android Home and reentry cycles preserved the iOS and GPU host processes. See the [v0.5 integration and Vivo comparison](gpu/mali-g925.md#upstream-v05-integration-on-2026-12-12).
 
 The updated Vivo test package, version 252 from `a89c125`, presented Home Screen swipes for 117.1 seconds at 112.8 FPS. The 95th-percentile interval was 16.5 ms and the longest interval was 99.9 ms. The Android crash log was empty for that run. The previous installed APK reached 112.6 FPS in the same workload. The new build reached 87.5 °C and reported GPU thermal throttling. The full comparison and build details are in [Mali-G925 on the Vivo X200 Pro mini](gpu/mali-g925.md#after-the-upstream-merge-on-2026-12-11).
@@ -115,7 +117,7 @@ The 24B156 launch cache gives `chronod` a false `RunAtLoad` value. Two boots wit
 ## Next experiments
 
 1. Match late guest submissions to the foreground guest's first transaction and the compositor wakeup. Extend the 282 Settings capture to cover more long sessions, with the displayed screen confirmed at the start.
-2. Repeat the two-subpass comparison after icon loading has settled. Record guest touch timestamps and the final 1170×2532 pass on both paths to see whether the earlier shorter gaps reflect render time.
+2. Identify which draw groups account for the final 1170×2532 compositor pass. Use Vulkan counters or a replay that preserves the attachment loads and draw order. Match the first new frame to the preceding guest submissions and compare the isolated and on-device timings.
 3. Push every milestone with a DCO sign-off. Record the commit, test command, device identity, APK hash, and whether the result was installed or only built.
 
 ## Android signing

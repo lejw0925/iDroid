@@ -2,6 +2,7 @@
 
 """Summarize SurfaceFlinger presentation intervals for one panel layer."""
 
+import argparse
 from collections import Counter
 from pathlib import Path
 import math
@@ -22,7 +23,29 @@ def histogram(path, layer):
     return counts
 
 
-def latency(path):
+def touch_window(path):
+    """Read the latest single-finger gesture's queued timestamps, in nanoseconds."""
+    down = up = None
+    event = re.compile(r"^frame-stage: touch ([023]) event \d+ queued (\d+)$")
+    with path.open(errors="replace") as log:
+        for line in log:
+            match = event.match(line)
+            if match is None:
+                continue
+            phase, timestamp = match.groups()
+            queued = int(timestamp) * 1_000_000
+            if phase == "0":
+                down, up = queued, None
+            elif phase == "2":
+                up = queued
+            else:
+                down = up = None
+    if down is None or up is None or down >= up:
+        raise ValueError("the touch log does not end with a complete swipe")
+    return down, up
+
+
+def latency(path, window=None):
     """Read distinct present timestamps from all snapshots of the layer's frame history."""
     gaps = Counter()
     first_present = None
@@ -41,19 +64,25 @@ def latency(path):
         new_times = sorted(present for present in times if present > previous_end)
         if not new_times:
             continue
-        if first_present is None:
-            first_present = new_times[0]
         # Only connect overlapping snapshots. A missed poll can let the ring overwrite data.
         if previous_end in times:
             new_times.insert(0, previous_end)
+        previous_end = new_times[-1]
+        if window is not None:
+            down, up = window
+            new_times = [present for present in new_times if down <= present <= up]
+        if not new_times:
+            continue
+        if first_present is None:
+            first_present = new_times[0]
+        origin = window[0] if window is not None else first_present
         for a, b in zip(new_times, new_times[1:]):
             gap = b - a
             gaps[gap / 1e6] += 1
             if gap > longest_gap:
                 longest_gap = gap
-                longest_offset = a - first_present
-        previous_end = new_times[-1]
-    return gaps, longest_offset
+                longest_offset = a - origin
+    return gaps, longest_offset, first_present
 
 
 def percentile(counts, fraction):
@@ -64,10 +93,17 @@ def percentile(counts, fraction):
             return ms
 
 
-def main(layer, recent, before, after):
-    gaps, longest_offset = latency(recent)
+def main(layer, recent, before, after, touch_log=None):
+    try:
+        window = touch_window(touch_log) if touch_log is not None else None
+    except ValueError as error:
+        print(f"glass: {error}", file=sys.stderr)
+        return 1
+    gaps, longest_offset, first_present = latency(recent, window)
     origin = "SurfaceFlinger latency history"
-    if not gaps:
+    if window is not None:
+        origin += ", guest touch down to up"
+    elif not gaps:
         previous = histogram(before, layer)
         current = histogram(after, layer)
         if previous and current and all(current[ms] >= count for ms, count in previous.items()):
@@ -81,13 +117,27 @@ def main(layer, recent, before, after):
     slow = sum(n for ms, n in gaps.items() if ms >= 100)
     longest = f"max {max(gaps):.1f} ms"
     if longest_offset is not None:
-        longest += f" at +{longest_offset / 1e9:.3f} s from first present"
+        anchor = "touch down" if window is not None else "first present"
+        longest += f" at +{longest_offset / 1e9:.3f} s from {anchor}"
     print(f"glass ({origin}, {count} intervals): {1000 * count / elapsed_ms:.1f} fps "
           f"over {elapsed_ms / 1000:.1f} s, "
           f"p50 {percentile(gaps, 0.5):.1f} ms, p95 {percentile(gaps, 0.95):.1f} ms, "
           f"{longest}, {slow} intervals ≥100 ms")
+    if window is not None:
+        stutters = sum(n for ms, n in gaps.items() if ms >= 24)
+        print(f"glass: first recorded present {(first_present - window[0]) / 1e6:.1f} ms after touch down, "
+              f"{stutters} intervals ≥24 ms during touch")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], *(Path(path) for path in sys.argv[2:])))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("layer")
+    parser.add_argument("recent", type=Path, help="SurfaceFlinger latency snapshots")
+    parser.add_argument("before", type=Path, nargs="?", help="TimeStats before the run")
+    parser.add_argument("after", type=Path, nargs="?", help="TimeStats after the run")
+    parser.add_argument("--touch-log", type=Path, help="ikernel log with --log frame-stages")
+    args = parser.parse_args()
+    if args.touch_log is None and (args.before is None or args.after is None):
+        parser.error("provide both TimeStats files or a --touch-log")
+    sys.exit(main(args.layer, args.recent, args.before, args.after, args.touch_log))

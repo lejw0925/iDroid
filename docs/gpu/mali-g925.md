@@ -1077,6 +1077,41 @@ binary in modes where its old expected values agree with the corrected ones.
 The corrected calculation passed a standalone host check. Rebuilding the
 full test binary requires the iOS SDK.
 
+#### Two-subpass comparison after the icons load
+
+Four instrumented version 282 boots followed a one/two/two/one-subpass
+sequence. Each boot measured five 500 ms swipes from the second Home Screen
+page. A screenshot confirmed the loaded icons before each 12-second idle
+period. Both APKs used the same signing certificate and differed only in
+`libreims_vgpu.so`. The regular GPU frequency floor was in effect. The thermal
+HAL reported 46.2–71.0 °C at the start of the swipes and no thermal throttling.
+
+The table uses presentation intervals entirely within each guest touch
+window. Trace associations matched 944 of the 990 presents to their guest
+swaps.
+
+| Vulkan path | Presented FPS | P95 interval | Longest interval | Swipes with an interval ≥24 ms |
+| --- | ---: | ---: | ---: | ---: |
+| One subpass, boot 1 | 110.8 | 8.5 ms | 41.6 ms | 5 of 5 |
+| Two subpasses, boot 1 | 109.6 | 8.4 ms | 49.9 ms | 5 of 5 |
+| Two subpasses, boot 2 | 108.1 | 9.0 ms | 49.9 ms | 5 of 5 |
+| One subpass, boot 2 | 107.1 | 16.6 ms | 41.6 ms | 5 of 5 |
+
+The final 1170×2532 pass took a median of 6.00 ms in the one-subpass path
+and 5.97 ms in the two-subpass path. These samples are the timed submissions
+with a GPU event wait of at least 12 ms in the first 120 ms after touch
+down, with 10 and 8 matches respectively. The median whole-submission GPU
+spans were 8.50 and 8.61 ms. The first displayed frame from a swap queued
+after touch down arrived at a median of 50.8 and 53.0 ms. These timings
+support keeping the one-subpass path on this Mali driver. The final pass
+and the time before the first new frame remain the main areas to measure.
+The Android crash buffer was empty and backboardd, SpringBoard, and the
+GPU host kept their PIDs within every boot. After restoring the original
+signed APK and boot arguments, 19.2 seconds of Home Screen swipes
+presented at 114.1 FPS with an 8.4 ms P95 interval and an empty crash
+buffer. The longest interval was 99.9 ms at the start of the captured
+history.
+
 ## Display layer updates
 
 The app submits the buffer and fence for each frame. It updates layer geometry

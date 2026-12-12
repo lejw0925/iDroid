@@ -205,6 +205,19 @@ to its center in normalized guest coordinates. For example, use
 Pass a repeat count after `home`, `settings`, or `flick` to run a longer test.
 The script needs root on devices where the ADB shell lacks input injection permission.
 
+For an idle-start swipe, enable ikernel's `--log frame-stages` and save the
+panel layer's SurfaceFlinger latency history and the ikernel log immediately
+after the gesture. The timing report can use the final single-finger
+gesture when the log contains both touch down and up:
+
+```sh
+python3 gpu/perf/frame-timing.py "$LAYER" latency.txt --touch-log ikernel.log
+```
+
+The report measures intervals with both presents between guest touch down
+and up. It also reports the time from touch down to the first recorded
+present, which can include a buffer queued before the swipe.
+
 Things that make the numbers lie: a system just booted (busy for minutes); a warm phone
 (it holds its processors' clocks down); a vendor that caps the refresh rate (MIUI: 60 Hz
 at night, and 60 Hz whenever the screen is not being touched through Android's input).
