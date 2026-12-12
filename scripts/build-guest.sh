@@ -12,7 +12,18 @@ for src in tests/guest/*.c tests/guest/*.m; do
   extra=
   case "$name" in
     surfaceport) extra="-framework CoreFoundation -framework IOSurface" ;;
-    metaldev|metalblurcheck) extra="-framework Metal" ;;
+    metaldev|metalblurcheck|metalheap) extra="-framework Metal" ;;
+    metalheapresident)
+      # Its compute kernel's source is in the test, between markers; compiled here and carried in
+      # the binary, as the other tests' shaders are.
+      mkdir -p build/guest-shaders
+      sed -n '/^METALHEAPRESIDENT-BEGIN$/,/^METALHEAPRESIDENT-END$/p' tests/guest/metalheapresident.m |
+        sed '1d;$d' > build/guest-shaders/metalheapresident.metal
+      xcrun -sdk iphoneos metal -mios-version-min=27.0 -c build/guest-shaders/metalheapresident.metal \
+        -o build/guest-shaders/metalheapresident.air
+      xcrun -sdk iphoneos metallib build/guest-shaders/metalheapresident.air \
+        -o build/guest-shaders/metalheapresident.metallib
+      extra="-framework Metal -Wl,-sectcreate,__DATA,__metallib,build/guest-shaders/metalheapresident.metallib" ;;
     tone) extra="-framework AVFAudio" ;;
     surfacetiles) extra="-framework IOSurface" ;;
     atxwrite) extra="-framework CoreGraphics -framework ImageIO -framework IOSurface" ;;
