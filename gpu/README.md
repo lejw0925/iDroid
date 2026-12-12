@@ -224,7 +224,9 @@ at night, and 60 Hz whenever the screen is not being touched through Android's i
 
 `gpu-host -v` (the default) logs once a second per client its calls and the GPU's time;
 `HOST_FLAGS=--trace` logs one line per command buffer. `kill -USR1` of the host
-dumps its rings, queues, and library counters to its log.
+dumps its rings, queues, and library counters to its log. The completion thread
+waits in call `4/0x107` until a command buffer completes. The host reports that
+wait separately as `asleep for completions`.
 
 `--trace-draws` is `--trace` with each render pass opened up: the fragment function of
 every pipeline the pass sets, with `*N` for the draws made with it, the scissors, the

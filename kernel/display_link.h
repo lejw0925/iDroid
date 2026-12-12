@@ -15,15 +15,17 @@
 //   a buffer:  'IDBF', id low, id high, width, height. The next packet is the buffer's handle,
 //              as AHardwareBuffer_sendHandleToUnixSocket writes it. Sent once a buffer, before
 //              its first frame.
-//   a frame:   'IDFR', id low, id high, sequence, flags. The buffer `id` holds the panel's
-//              picture. Bit 0 means there is a sync fence for the GPU's writes. Bit 1 means
-//              the host also accepts a fence in a release packet (older hosts leave it clear).
+//   a frame:   'IDFR', id low, id high, sequence, flags. Bit 0 says the packet carries an
+//              acquire fence. Bit 1 says this host accepts release fences and retains frames
+//              until they are released even if the app's layer goes away.
 // App to host:
-//   released:  'IDRL', sequence. With a sync fence, the host may reuse the buffer once that
-//              fence signals. Without one, the buffer is ready for reuse now.
-//   showing:   'IDSH', 1 or 0, flags. Whether the app has a surface to show frames on: sent as
-//              the link begins and at each change. While it has none the host sends no frame.
-//              Bit 0 means the app returns pending frames even after removing its layer.
+//   released:  'IDRL', sequence, flags. Bit 0 says exactly one release fence is attached.
+//              With flags 0 the frame is already safe to reuse. A mismatched packet never
+//              releases the frame.
+//   showing:   'IDSH', 1 or 0, supports release fences (1 or 0). Sent at connection and at
+//              each surface change. The next word is the protocol version. Version 1 apps
+//              mark attached release fences and acknowledge only after release. A host that
+//              requires version 1 uses the copied panel link with older apps.
 //
 // Plain C, so the app's native side, the relay and the host all include it.
 #pragma once
@@ -40,10 +42,15 @@ enum {
   kDisplayFrame = 0x52464449,     // 'IDFR'
   kDisplayReleased = 0x4c524449,  // 'IDRL'
   kDisplayShowing = 0x48534449,   // 'IDSH'
-  kDisplayAcquireFence = 1,
-  kDisplayAcceptReleaseFence = 2,
-  kDisplayReleaseAfterHide = 1,
 };
+
+enum {
+  kDisplayAcquireFence = 1u << 0,
+  kDisplayReleaseFences = 1u << 1,
+  kDisplayReleaseFence = 1u << 0,
+};
+
+enum { kDisplayVersion = 1 };
 
 struct DisplayPacket {
   uint32_t magic;
@@ -94,10 +101,12 @@ static inline int display_recv_packet(int sock, struct DisplayPacket* packet, in
   ssize_t n;
   do n = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
   while (n < 0 && errno == EINTR);
-  if (n <= 0) return 0;
+  if (n < 0) return 0;
+  size_t descriptors = 0;
   for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
     if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
     size_t count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+    descriptors += count;
     for (size_t i = 0; i < count; ++i) {
       int received;
       memcpy(&received, CMSG_DATA(c) + i * sizeof(int), sizeof received);
@@ -105,7 +114,8 @@ static inline int display_recv_packet(int sock, struct DisplayPacket* packet, in
       else close(received);
     }
   }
-  if (n == (ssize_t)sizeof *packet && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) return 1;
+  if (n == (ssize_t)sizeof *packet && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && descriptors <= 1)
+    return 1;
   if (*fence >= 0) close(*fence);
   *fence = -1;
   return 0;

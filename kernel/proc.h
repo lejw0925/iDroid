@@ -64,6 +64,8 @@ inline constexpr uint32_t kAuthIdNone = UINT32_MAX - 100;  // Darwin KAUTH_UID_N
 // settid: the calling thread takes uid/gid as its identity, or goes back to the
 // process's when uid is kAuthIdNone. Returns 0 or a Darwin errno.
 int assume_identity(uint32_t uid, uint32_t gid);
+// Whether the calling thread has assumed an identity with settid.
+bool assumed_identity();
 // Environment additions for programs spawned or exec'd. --guest-env follows --only;
 // --guest-env-all applies even when the program's logs are filtered out.
 struct GuestEnv {
