@@ -109,6 +109,18 @@ def percentile(counts, fraction):
             return ms
 
 
+def unobserved(discontinuities):
+    """Describe the latency history's unobserved stretches, or None when it lost none."""
+    if not discontinuities:
+        return None
+    count = len(discontinuities)
+    duration = f"{sum(discontinuities) / 1e6:.1f}"
+    if duration == "0.0":
+        duration = "<0.1"
+    return (f"{count} capture {'discontinuity' if count == 1 else 'discontinuities'}, "
+            f"{duration} ms unobserved")
+
+
 def main(layer, recent, before, after, touch_log=None):
     try:
         window = touch_window(touch_log) if touch_log is not None else None
@@ -132,6 +144,9 @@ def main(layer, recent, before, after, touch_log=None):
     elapsed_ms = sum(ms * n for ms, n in gaps.items())
     if not elapsed_ms:
         print("glass: no measurable presentation intervals", file=sys.stderr)
+        losses = unobserved(measured.discontinuities)
+        if losses is not None:
+            print(f"glass: latency history shows {losses}", file=sys.stderr)
         return 1
     slow = sum(n for ms, n in gaps.items() if ms >= 100)
     stutters = sum(n for ms, n in gaps.items() if ms >= 24)
@@ -147,21 +162,23 @@ def main(layer, recent, before, after, touch_log=None):
         print(f"glass: first recorded present {(measured.first_present - window[0]) / 1e6:.1f} ms after touch down, "
               f"{stutters} intervals ≥24 ms during touch")
     p99 = percentile(gaps, 0.99)
+    losses = unobserved(measured.discontinuities)
     if approximate:
         print(f"glass: p99 {p99:.1f} ms from histogram buckets, {stutters} intervals ≥24 ms, "
               f"capture continuity unknown")
+        if losses is not None:
+            print(f"glass: latency history shows {losses}")
     else:
-        lost_ms = sum(measured.discontinuities) / 1e6
-        coverage = 100 * elapsed_ms / (elapsed_ms + lost_ms) if lost_ms else 100.0
-        if measured.discontinuities:
-            lost = len(measured.discontinuities)
-            capture = (f"{lost} capture "
-                       f"{'discontinuity' if lost == 1 else 'discontinuities'}, "
-                       f"{lost_ms:.1f} ms unobserved")
+        if losses is None:
+            coverage = "100.0"
         else:
-            capture = "no capture discontinuities"
+            lost_ms = sum(measured.discontinuities) / 1e6
+            coverage = f"{100 * elapsed_ms / (elapsed_ms + lost_ms):.1f}"
+            if coverage == "100.0":
+                coverage = ">99.9"
         print(f"glass: p99 {p99:.1f} ms, {stutters} intervals ≥24 ms, "
-              f"{coverage:.1f}% of the capture measured, {capture}")
+              f"{coverage}% of the capture measured, "
+              f"{losses if losses is not None else 'no capture discontinuities'}")
     return 0
 
 

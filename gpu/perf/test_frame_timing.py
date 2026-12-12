@@ -122,6 +122,17 @@ class Overlap(Report):
         self.assertIn("72.6% of the capture measured", out)
         self.assertIn("2 capture discontinuities, 683.3 ms unobserved", out)
 
+    def test_small_loss_is_not_rounded_to_full_coverage(self):
+        recent = self.file("latency.txt",
+                           dump(*(frames(i, 120) for i in range(1, 3600, 60)),
+                                *(frames(i, 120) for i in range(3663, 7200, 60))))
+        code, out, err = self.run_report(recent)
+        self.assertEqual(code, 0, err)
+        self.assertIn("120.0 fps", out)
+        self.assertIn("1 capture discontinuity, 25.0 ms unobserved", out)
+        self.assertIn(">99.9% of the capture measured", out)
+        self.assertNotIn("100.0% of the capture measured", out)
+
     def test_pending_rows_are_ignored(self):
         text = (f"{PERIOD}\n" + "0 0 0\n"
                 + "".join(f"{present} {present} {present}\n" for present in frames(1, 30))
@@ -180,6 +191,25 @@ class Touch(Report):
         self.assertIn("81.9% of the capture measured", out)
         self.assertIn("1 capture discontinuity, 108.3 ms unobserved", out)
 
+    def test_sub_resolution_loss_is_not_reported_as_full_or_zero(self):
+        recent = self.file("latency.txt", dump(frames(1, 60), frames(101, 60)))
+        log = self.touch_log((10, 500))  # clipping leaves 20 ns of the lost stretch
+        code, out, err = self.run_report(recent, touch_log=log)
+        self.assertEqual(code, 0, err)
+        self.assertIn(">99.9% of the capture measured", out)
+        self.assertIn("1 capture discontinuity, <0.1 ms unobserved", out)
+        self.assertNotIn("100.0% of the capture measured", out)
+        self.assertNotIn("0.0 ms unobserved", out)
+
+    def test_wholly_missed_swipe_keeps_known_loss_on_stderr(self):
+        recent = self.file("latency.txt", dump(frames(1, 60), frames(101, 60)))
+        log = self.touch_log((510, 810))  # no present falls inside the gesture
+        code, out, err = self.run_report(recent, touch_log=log)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("no measurable presentation intervals", err)
+        self.assertIn("latency history shows 1 capture discontinuity, 300.0 ms unobserved", err)
+
     def test_touch_window_uses_the_last_single_finger_swipe(self):
         recent = self.file("latency.txt", dump(frames(1, 60), frames(41, 60), frames(81, 60)))
         log = self.file("ikernel.log",
@@ -230,6 +260,16 @@ class Histogram(Report):
         code, _, err = self.run_report(self.file("latency.txt", ""), before, after)
         self.assertEqual(code, 1)
         self.assertIn("no measurable presentation intervals", err)
+
+    def test_fallback_keeps_known_latency_loss_separate(self):
+        recent = self.file("latency.txt", dump([100_000_000], [400_000_000]))
+        before = self.file("before.txt", stats((8, 1)))
+        after = self.file("after.txt", stats((8, 21)))
+        code, out, err = self.run_report(recent, before, after)
+        self.assertEqual(code, 0, err)
+        self.assertIn("approximate TimeStats histogram", out)
+        self.assertIn("capture continuity unknown", out)
+        self.assertIn("latency history shows 1 capture discontinuity, 300.0 ms unobserved", out)
 
 
 if __name__ == "__main__":
