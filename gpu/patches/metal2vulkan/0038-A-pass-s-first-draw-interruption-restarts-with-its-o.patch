@@ -1,0 +1,457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:09:59 +0800
+Subject: [PATCH] A pass's first-draw interruption restarts with its own load
+ and clear operations
+
+The encoder ends a pass's rendering and begins it again when a command between
+its draws needs the rendering boundary: a texture-over-buffer copy-in or a
+shadow copy at the pass's first draw, a feedback move, an ordered barrier.
+Every restart named the pass's twin render pass object, which loads every
+attachment, so a restart before the pass's first draw stored the cleared or
+loaded attachments and read them all back, though no draw had written an
+attachment and the pass's own load and clear operations still described them.
+
+Restart with the pass's own object while no draw of the pass has recorded
+(pass_drew false), and keep the loading twin after a draw, whose result only
+the stored images hold. The commands between the rendering instances only read
+attachments (a shadow copy) or touch other resources, so the original clear and
+load operations remain correct. A dynamic rendering takes the same choice
+through Target::info(resumed).
+
+Tested:
+- A host test of the shape choice: colour CLEAR and LOAD and depth-stencil
+  CLEAR loads survive the pre-draw restart; the resumed shape loads every
+  attachment.
+- A device test (m2v_gpu / m2v_cpu_icd) clears colour to red and depth to far,
+  forces a pre-draw restart with the pass's first attachment read, draws blue
+  over the bottom half, then forces an after-draw restart with a memory barrier
+  and a reading draw. It asserts the restart used the original loads before the
+  draw and loaded every attachment after it, and that the colour and depth
+  pixels match. The test reads a cfg(test) record of the choice.
+
+runtime-sources.sha256 re-pinned: the runtime's commands changed, its pipeline
+compilation and a run's results did not, so RUNTIME_VERSION stays 2603.
+
+Upstream-Status: Pending
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs       |   4 +-
+ .../src/render_encoder.rs                     |  33 +++-
+ .../metal2vulkan-runtime/src/render_pass.rs   |  31 ++-
+ crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
+ .../src/tests/render_pass.rs                  |  28 +++
+ .../src/tests/render_restart.rs               | 184 ++++++++++++++++++
+ .../runtime-sources.sha256                    |   2 +-
+ 7 files changed, 270 insertions(+), 13 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/render_restart.rs
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index bad60d2729b171c5399e99f4d9e5ec8c77be5770..eddaa4c17c2b8e35690ff30afd52d177cca8004e 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -972,8 +972,8 @@ impl Pass {
+             .chain(resolves.filter(|r| r.moves()).map(|r| &r.texture))
+     }
+ 
+-    /// Records `vkCmdBeginRendering` of the pass into `command`; `resumed`, again after the
+-    /// encoder ended it early, loading what it stored.
++    /// Records `vkCmdBeginRendering` of the pass into `command`; `resumed`, after a draw of the
++    /// pass and an encoder that ended the rendering early, loading what the draw stored.
+     ///
+     /// # Safety
+     ///
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15bd5584124 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -959,6 +959,10 @@ pub struct RenderCommandEncoder {
+     drew: bool,
+     /// A draw of the pass recorded: what the pass cleared may hold more than its clear colour.
+     pass_drew: bool,
++    /// Whether the last [`interrupt`](Self::interrupt) restarted the rendering by loading every
++    /// attachment; `None` before one. The tests read it.
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    restart_loaded_everything: Option<bool>,
+     /// A memory barrier after draws that wrote no memory, which the next draw that reads an
+     /// attachment pays.
+     owed: bool,
+@@ -1076,6 +1080,8 @@ impl CommandBuffer {
+                     wrote: false,
+                     drew: false,
+                     pass_drew: false,
++                    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++                    restart_loaded_everything: None,
+                     owed: false,
+                     moved: Vec::new(),
+                     shadowed: Vec::new(),
+@@ -5450,8 +5456,10 @@ impl RenderCommandEncoder {
+     }
+ 
+     /// Ends the pass's rendering, has `record` record into the command buffer, and begins the
+-    /// rendering again, loading what it stored; the rendering's draws since it began are
+-    /// unwritten again. Counted in
++    /// rendering again: loading what it stored after a draw of the pass, whose result only the
++    /// stored images hold, or with the pass's own load and clear operations before its first
++    /// draw, where nothing has written an attachment and a load would read back what the begin
++    /// already established. Counted in
+     /// [`Metrics::rendering_interrupts`](crate::Metrics::rendering_interrupts).
+     fn interrupt(
+         &mut self,
+@@ -5469,11 +5477,16 @@ impl RenderCommandEncoder {
+         unsafe { self.pass.end(&core.device, self.command) };
+         building.count(Metric::RenderingInterrupts);
+         let recorded = record(building, core);
++        let resumed = restart_loads_everything(self.pass_drew);
++        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++        {
++            self.restart_loaded_everything = Some(resumed);
++        }
+         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+         // and what `record` recorded orders itself after the rendering and before the next by
+         // barriers of its own.
+-        unsafe { self.pass.begin(&core.device, self.command, true) };
++        unsafe { self.pass.begin(&core.device, self.command, resumed) };
+         self.wrote = false;
+         self.in_place_first_pending = true;
+         recorded
+@@ -5757,6 +5770,12 @@ impl RenderCommandEncoder {
+     pub(crate) fn unrecorded(&self) -> u32 {
+         self.dirty
+     }
++
++    /// Whether the encoder's last restart of the rendering loaded every attachment; `None` before
++    /// one. `tests::render_restart` reads it.
++    pub(crate) fn restart_loaded_everything(&self) -> Option<bool> {
++        self.restart_loaded_everything
++    }
+ }
+ 
+ /// Records the fields of `tests` that differ from `was`, the tests last recorded (every field
+@@ -5828,6 +5847,14 @@ unsafe fn record_reference(device: &ash::Device, command: vk::CommandBuffer, ref
+     }
+ }
+ 
++/// Whether a restart of the rendering loads every attachment: after a draw of the pass, whose
++/// result only the stored images hold; before its first draw, where nothing has written an
++/// attachment, the pass's own load and clear operations still describe every one, and a load
++/// would read back what they set.
++pub(crate) const fn restart_loads_everything(pass_drew: bool) -> bool {
++    pass_drew
++}
++
+ /// The topology of a draw of `primitive_type`, and whether it restarts strips.
+ /// A patch draw's patch index buffer and control-point index buffer, each with its offset, as
+ /// Metal's validation takes them for a state of the control-point index type `index_type`: a
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 41b5a11b526e351b001668dff092a9a9d1244ed7..a4da45952d807a8f10a950333b25284a2e6928bb 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -36,8 +36,10 @@
+ //! so the input attachments of both alias the same colour slots.
+ //!
+ //! A pass's begin names its own render pass object, of its attachments' load and store operations,
+-//! layouts and resolves, and, where the encoder ends its rendering early and begins it again, that
+-//! object's twin that loads every attachment; a framebuffer of the pass's views, which the pass
++//! layouts and resolves, and, where the encoder ends its rendering early and begins it again after
++//! a draw of the pass, that object's twin that loads every attachment; before the pass's first
++//! draw the encoder begins that object again, whose load and clear operations still describe
++//! every attachment; a framebuffer of the pass's views, which the pass
+ //! makes; and the clear values. Each command buffer keeps what its passes began until it retires,
+ //! when their framebuffers are freed: a framebuffer names its views, which a texture frees as it
+ //! goes and Vulkan may then give another view's handle, so none is kept past its pass. An imageless
+@@ -175,9 +177,9 @@ impl Shape {
+         }
+     }
+ 
+-    /// The same object with every attachment but a resolve's loaded: a pass's begin again after
+-    /// its encoder ended its rendering early, which loads what it stored. A resolve's attachment,
+-    /// which each resolve writes whole, keeps its load.
++    /// The same object with every attachment but a resolve's loaded: a pass's begin again after a
++    /// draw of the pass and an encoder that ended its rendering early, which loads what the draw
++    /// stored. A resolve's attachment, which each resolve writes whole, keeps its load.
+     pub(crate) fn resumed(&self) -> Shape {
+         let mut shape = self.clone();
+         for a in &mut shape.attachments {
+@@ -564,6 +566,20 @@ impl Shape {
+             .map(|a| (a.load, a.stencil_load))
+             .collect()
+     }
++
++    /// This shape with each attachment's load and stencil load from `loads`, a pair for an
++    /// attachment in order: a test's, of the operations a pass's descriptor asks for.
++    #[cfg(test)]
++    pub(crate) fn with_loads(
++        mut self,
++        loads: &[(vk::AttachmentLoadOp, vk::AttachmentLoadOp)],
++    ) -> Shape {
++        for (a, &(load, stencil_load)) in self.attachments.iter_mut().zip(loads) {
++            a.load = load;
++            a.stencil_load = stencil_load;
++        }
++        self
++    }
+ }
+ 
+ /// Whether `t`, a colour attachment below [`IN_PLACE_COLORS`], is its subpass's own input
+@@ -616,8 +632,9 @@ impl Begun {
+         self.inputs
+     }
+ 
+-    /// Records `vkCmdBeginRenderPass2` of `pass` into `command`; `resumed`, again after the
+-    /// encoder ended it early, through the twin that loads every attachment.
++    /// Records `vkCmdBeginRenderPass2` of `pass` into `command`; `resumed`, after a draw of the
++    /// pass and an encoder that ended the rendering early, through the twin that loads every
++    /// attachment, else through the pass's own object.
+     ///
+     /// # Safety
+     ///
+diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
+index 17f67c6271fa306b7d385db22d1ef6ebe842fc44..f84830110e30178ed3f7b3a3cd87652cf96c30b5 100644
+--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
+@@ -158,6 +158,7 @@ mod refusal_basis;
+ mod releases_done;
+ mod render;
+ mod render_pass;
++mod render_restart;
+ mod resolve;
+ mod restore_batch;
+ mod restore_waits;
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+index 358c9a4514eb839ebf90c32297a83b2046d4f678..aad1c9f3211a8eff66788400895de3650dfc89af 100644
+--- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+@@ -115,6 +115,34 @@ fn the_begin_again_loads_everything() {
+     }
+ }
+ 
++#[test]
++fn a_restart_before_the_first_draw_keeps_the_passes_own_loads_and_clears() {
++    use crate::render_encoder::restart_loads_everything;
++    let clear = vk::AttachmentLoadOp::CLEAR;
++    let load = vk::AttachmentLoadOp::LOAD;
++    let dont_care = vk::AttachmentLoadOp::DONT_CARE;
++    // Two colours, the first cleared and the second loaded, and one depth-stencil attachment
++    // cleared in both aspects: the operations a pass's descriptor asks for.
++    let original = [(clear, dont_care), (load, dont_care), (clear, clear)];
++    let shape = Shape::of(&form(&[A, B], 0, D, D), false).with_loads(&original);
++    assert!(shape.loads() == original);
++    let resumed = shape.resumed();
++    let everything = [(load, load); 3];
++    assert!(resumed.loads() == everything);
++    // Before the pass's first draw nothing has written an attachment: the pass's own operations
++    // still apply. After a draw only the stored images hold its result: load every attachment.
++    for (pass_drew, chosen) in [(false, &shape), (true, &resumed)] {
++        assert_eq!(restart_loads_everything(pass_drew), pass_drew);
++        assert!(
++            chosen.loads()
++                == match pass_drew {
++                    false => original,
++                    true => everything,
++                }
++        );
++    }
++}
++
+ #[test]
+ fn the_device_keeps_the_last_sixty_four() {
+     let mut kept: Kept<u32, u32> = Kept::new();
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_restart.rs b/crates/metal2vulkan-runtime/src/tests/render_restart.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cf0eabe2c42713ef10608aab34746262cc96cd2
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/render_restart.rs
+@@ -0,0 +1,184 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! A pass's rendering that ends and begins again before its first draw, and again after one, under
++//! a device cfg, on every device of the cfg's kind. The first begin again is the pass's own: no
++//! draw has written an attachment, so its load and clear operations still describe every one, and
++//! the encoder restarts with them instead of loading what the interruption stored. The second is
++//! the twin that loads every attachment: a draw's result lives only in the stored images.
++//!
++//! The pass clears its colour to opaque red and its depth to far. Its first draw reads the colour
++//! through a texture at its first texel, which ends and begins the rendering before the draw, and
++//! fails the depth test (`Greater` against far): the red clear and far depth must survive into the
++//! second segment. A blue draw over the bottom half writes there. A memory barrier after it, then
++//! another first-texel read under `Always` over the top-left quarter, ends and begins the rendering
++//! again after a draw, loading every attachment: the read is the red clear plus blue, over red at
++//! the rest of the top and blue below. The depth stays far over the top and near below.
++//!
++//! `examples/runtime_examples.ll`'s `colored_fragment`, `first_texel_fragment` and
++//! `colored_vertex` are the functions; `llvm-as` assembles them, without it the test skips visibly.
++
++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
++mod on_device {
++    use crate::tests::command::on_device::each_device;
++    use crate::tests::draw::on_device::{
++        descriptor, examples, floats, read, readable, run, state, texels, vertices, Buffers, BLUE,
++        SIDE,
++    };
++    use crate::texture::TextureObject;
++    use crate::{
++        ClearColor, CompareFunction, DepthStencilDescriptor, Error, IndexClass, LoadAction,
++        PixelFormat, PrimitiveType, RenderPassDescriptor, ScissorRect, StorageMode, StoreAction,
++        TextureDescriptor, TextureType, TextureUsage,
++    };
++
++    /// The pass's colour attachment clear: opaque red.
++    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
++    /// The first-texel read of the red clear plus the whole triangle's blue, where the last
++    /// reading draw writes.
++    const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
++    /// The depth the pass clears to: far, past the fixture's depth of 0.
++    const FAR: f32 = 1.0;
++
++    #[test]
++    fn every_device_restarts_with_the_passes_loads_before_a_draw_and_loads_after_one() {
++        let Some(library) = examples() else {
++            return;
++        };
++        let mut plain = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
++        let mut reading = descriptor(&library, "first_texel_fragment", PixelFormat::RGBA8Unorm);
++        for d in [&mut plain, &mut reading] {
++            d.depth_format = Some(PixelFormat::Depth32Float);
++        }
++        each_device("render_restart", |name, _, device| {
++            (device.grant_indices(IndexClass::Texture, 4096, 2)).expect("a grant");
++            let plain = state(name, &device, &plain);
++            let reading = state(name, &device, &reading);
++            let depth_state = |compare, write| {
++                let mut d = DepthStencilDescriptor::default();
++                d.depth_compare_function = compare;
++                d.depth_write_enabled = write;
++                device.new_depth_stencil_state(&d)
++            };
++            // The first draw fails against far, the second passes, and the last tests nothing.
++            let greater = depth_state(CompareFunction::Greater, true);
++            let less = depth_state(CompareFunction::Less, true);
++            let always = depth_state(CompareFunction::Always, false);
++            let color = readable(&device, PixelFormat::RGBA8Unorm, 1, 4096);
++            let mut zd =
++                TextureDescriptor::new(TextureType::Type2D, PixelFormat::Depth32Float, SIDE, SIDE);
++            zd.usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
++            zd.storage_mode = StorageMode::Shared;
++            let depth = (device.new_texture(&zd, Some(4097)))
++                .unwrap_or_else(|error| panic!("{name}: a depth texture: {error}"));
++            let mut pass = RenderPassDescriptor::default();
++            let c = &mut pass.color_attachments[0];
++            c.texture = Some(color.clone());
++            c.load_action = LoadAction::Clear;
++            c.clear_color = ClearColor::new(
++                f64::from(RED[0]),
++                f64::from(RED[1]),
++                f64::from(RED[2]),
++                f64::from(RED[3]),
++            );
++            c.store_action = StoreAction::Store;
++            let z = &mut pass.depth_attachment;
++            z.texture = Some(depth.clone());
++            z.load_action = LoadAction::Clear;
++            z.store_action = StoreAction::Store;
++            z.clear_depth = f64::from(FAR);
++            let mut buffers = Buffers::new(&device);
++            let (positions, colors) = vertices(&device, &mut buffers);
++            let queue = device.new_command_queue(4).expect("a queue");
++            // The upload that moves the new images from undefined to their home layouts, in a
++            // submission apart.
++            let upload = queue.command_buffer().expect("a command buffer");
++            (upload.record_for_test(&[], |_, _| {})).expect("a command buffer's commands");
++            run(name, &upload);
++            let counters = device.counters();
++            let before = counters.metrics();
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut encoder = (command_buffer.render_command_encoder(&pass))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            let draw = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++            draw(encoder.set_vertex_buffer(Some(&positions), 0, 0));
++            draw(encoder.set_vertex_buffer(Some(&colors), 0, 1));
++            draw(encoder.set_fragment_texture(Some(&color), 0));
++            // The pass's first read of its attachment ends and begins the rendering before its
++            // first draw; the draw then fails `Greater` against far.
++            draw(encoder.set_render_pipeline_state(&reading));
++            draw(encoder.set_depth_stencil_state(Some(&greater)));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            assert_eq!(
++                encoder.restart_loaded_everything(),
++                Some(false),
++                "{name}: the first restart keeps the pass's own loads and clears"
++            );
++            // Blue over the bottom half passes `Less` against far and writes depth 0 there.
++            encoder.set_scissor_rect(ScissorRect {
++                x: 0,
++                y: u64::from(SIDE / 2),
++                width: u64::from(SIDE),
++                height: u64::from(SIDE / 2),
++            });
++            draw(encoder.set_render_pipeline_state(&plain));
++            draw(encoder.set_depth_stencil_state(Some(&less)));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
++            // The barrier leaves the next attachment read owed after a draw: it ends and begins
++            // the rendering again, this time loading every attachment.
++            draw(encoder.memory_barrier());
++            encoder.set_scissor_rect(ScissorRect {
++                x: 0,
++                y: 0,
++                width: u64::from(SIDE / 2),
++                height: u64::from(SIDE / 2),
++            });
++            draw(encoder.set_render_pipeline_state(&reading));
++            draw(encoder.set_depth_stencil_state(Some(&always)));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
++            assert_eq!(
++                encoder.restart_loaded_everything(),
++                Some(true),
++                "{name}: the restart after a draw loads every attachment"
++            );
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            let after = counters.metrics();
++            assert_eq!(
++                after.rendering_interrupts - before.rendering_interrupts,
++                2,
++                "{name}: renderings ended and begun again before and after the first draw"
++            );
++            // The first texel read is the red clear plus the triangle's blue where the last draw
++            // writes; the rest of the top keeps the clear, and the bottom the blue draw. Had the
++            // restart after the draw cleared instead of loaded, the bottom would be red; had the
++            // first restart not cleared, the top's red would not be the descriptor's.
++            assert_eq!(
++                read(&color, 4),
++                texels(|x, y| match (x < SIDE / 2 && y < SIDE / 2, y < SIDE / 2) {
++                    (true, _) => MAGENTA,
++                    (false, true) => RED,
++                    (false, false) => BLUE,
++                }),
++                "{name}: the colour across both restarts"
++            );
++            if depth.unit().is_some() {
++                let far = (0..SIDE * SIDE)
++                    .map(|at| match at / SIDE < SIDE / 2 {
++                        true => FAR,
++                        false => 0.0,
++                    })
++                    .collect::<Vec<_>>();
++                assert_eq!(
++                    read(&depth, 4),
++                    floats(&far),
++                    "{name}: far above the top, the blue draw's near depth below"
++                );
++            } else {
++                println!("{name}: the depth's bytes are not copied on this device");
++            }
++            println!(
++                "render_restart: {name}: the first restart kept the pass's clears, the one after \
++                 a draw loaded the stored colour and depth"
++            );
++        });
++    }
++}
+diff --git a/crates/metal2vulkan-validation/runtime-sources.sha256 b/crates/metal2vulkan-validation/runtime-sources.sha256
+index bfe926a3d5eea874494533e42bd0adda6d4a443a..b726ca0e28377754d2354000a30b3eb301aad405 100644
+--- a/crates/metal2vulkan-validation/runtime-sources.sha256
++++ b/crates/metal2vulkan-validation/runtime-sources.sha256
+@@ -1 +1 @@
+-9386e50588c93e8f6295a216722a81e0d270503f4c56689533a0b5c6a264d906
++6b08bfb5b3acdf674b76d2f40daab74eb79016651102ba3a18bd316496d8f485
