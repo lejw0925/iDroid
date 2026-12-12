@@ -196,10 +196,14 @@ build installed under another package name, and `IDROID_ACTIVITY` if that build 
 moved `MainActivity` to another Java package. `boot-wait.sh` restarts the guest with
 frame logging in `files/ikernel.args`. The other scripts read the app's logs and processes.
 
-`drag.sh` prints guest swaps, GPU host submissions to the app, and SurfaceFlinger
-presentation intervals. It samples the panel layer's latency history throughout the
-drag and counts each interval once. On devices that leave the history empty, it
-estimates presentation timing from that layer's TimeStats histogram. The swipe
+`drag.sh` prints guest swaps, GPU host submissions to the app, and a frame-timing report:
+fps, p50/p95/p99 intervals, the longest interval, and counts of intervals ≥24 ms and
+≥100 ms. It samples the panel layer's latency history throughout the drag and counts each
+interval once; intervals that a late poll lost from the layer's ring are reported as
+capture discontinuities with the percentage of the capture measured, so a clean fps does
+not pass for a complete trace. When the history is empty, it subtracts the layer's
+TimeStats histogram before the drag from the one after and reports approximate intervals,
+p99 from the histogram's buckets, with capture continuity unknown. The swipe
 coordinates scale to the display. If Settings has moved, set `IDROID_SETTINGS_ICON`
 to its center in normalized guest coordinates. For example, use
 `IDROID_SETTINGS_ICON="0.615 0.47" gpu/perf/drag.sh settings 16` on the tested Vivo layout.
@@ -221,7 +225,8 @@ python3 gpu/perf/frame-timing.py "$LAYER" latency.txt --touch-log ikernel.log
 
 The report measures intervals with both presents between guest touch down
 and up. It also reports the time from touch down to the first recorded
-present, which can include a buffer queued before the swipe.
+present, which can include a buffer queued before the swipe, and how many
+intervals were ≥24 ms during the touch.
 
 Things that make the numbers lie: a system just booted (busy for minutes); a warm phone
 (it holds its processors' clocks down); a vendor that caps the refresh rate (MIUI: 60 Hz
