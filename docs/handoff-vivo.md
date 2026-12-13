@@ -1,6 +1,6 @@
 # iDroid Vivo handoff
 
-Updated 2026-12-12. The Vivo is running signed test APK 288 with upstream through `c53c65e`, DNS PR #651 and the launchd socket ownership fix. The existing iOS volume boots with the vendor Mali Vulkan driver and launch policy v12. The Android kernel, GPU library, helper, host and app were rebuilt on Linux. The unchanged guest GPU bundle and existing iOS audio, camera, DNS and installer binaries were reused. The guest camera source and the DNS follow-up still need standard iOS SDK builds.
+Updated 2026-12-13. The Vivo is running signed test APK 288 with upstream through `c53c65e`, DNS PR #651 and the launchd socket ownership fix. The existing iOS volume boots with the vendor Mali Vulkan driver and launch policy v12. The Android kernel, GPU library, helper, host and app were rebuilt on Linux. The unchanged guest GPU bundle and existing iOS audio, camera, DNS and installer binaries were reused. The guest camera source and the DNS follow-up still need standard iOS SDK builds.
 
 ## Objective
 
@@ -50,6 +50,16 @@ one `logd` breakpoint. The archive's launchd cache differs from the current
 installation's cache.
 This check covers basic GUI startup and interaction on the Vivo with the 282
 APK binaries. See [the app's GPU options](../app/src/dev/idroid/panel/Gpu.java).
+
+## 2026-12-13 device verification
+
+The rooted device was verified as Vivo V2419A with Android root shell `uid=0` and Mali-G925-Immortalis MC12. The installed iOS GUI booted with the vendor Vulkan driver and displayed the Home Screen without visual corruption. Three short Home Screen measurements using `IDROID_TARGET=app` and APK package `dev.idroid.panel.vivolab` presented 99.4 FPS over 3.2 seconds, 104.4 FPS over 5.4 seconds, and 94.8 FPS over 2.2 seconds. The 5.4-second run had a 16.6 ms P95 and no interval at or above 100 ms. These are short warm-up measurements and do not establish sustained 120 FPS or a 100x gain.
+
+The following GPU checks passed on the Vivo with the existing build. `scripts/test-gpu.sh --script gpu/tests/stress.sh` completed nine contexts, including the killed-context case. `metalblurcheck` with the 572x862 to 580x870 replay completed with zero mismatches across eight mip levels. The measured candidate dispatches were about 0.87--1.01 ms in the synthetic zero-uniform replay, so this run is a correctness check and is not comparable to the historical trace-specific uniform benchmark.
+
+The device reported thermal status 0 during these checks. Its Mali devfreq exposed a 338 MHz minimum and 1.508 GHz maximum, while the idle reading returned 26 MHz. No persistent root frequency override was applied because earlier Vivo measurements showed overlapping end-to-end frame rates and increased thermal risk at a raised floor.
+
+The only new fatal message observed while collecting screenshots was from Android's `/system/bin/screencap`, with a tombstone backtrace through `mapper.mediatek.so` `RegisteredHandlePool::remove` and `GraphicBuffer::~GraphicBuffer`. The crashing process was `screencap`, not `libgpuhost.so`, `libgpuhost` or `libikernel.so`. The iDroid processes remained alive and the GUI continued to render. This is a vendor screenshot utility failure and is excluded from the iDroid GPU regression result.
 
 ## Delivered code
 
