@@ -37,20 +37,20 @@ Upstream-Status: Pending
 Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/pass.rs       |   4 +-
- .../src/render_encoder.rs                     |  33 +++-
+ .../src/render_encoder.rs                     |  35 +++-
  .../metal2vulkan-runtime/src/render_pass.rs   |  31 ++-
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
  .../src/tests/render_pass.rs                  |  28 +++
  .../src/tests/render_restart.rs               | 184 ++++++++++++++++++
  .../runtime-sources.sha256                    |   2 +-
- 7 files changed, 270 insertions(+), 13 deletions(-)
+ 7 files changed, 271 insertions(+), 14 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/render_restart.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index bad60d2729b171c5399e99f4d9e5ec8c77be5770..eddaa4c17c2b8e35690ff30afd52d177cca8004e 100644
+index 8fffa33a72419dafc3f1da14d303c4573d6ac81b..5c7c35cd2aa14379b9e6a1a3b0cfd90891c6f030 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -972,8 +972,8 @@ impl Pass {
+@@ -981,8 +981,8 @@ impl Pass {
              .chain(resolves.filter(|r| r.moves()).map(|r| &r.texture))
      }
  
@@ -62,10 +62,10 @@ index bad60d2729b171c5399e99f4d9e5ec8c77be5770..eddaa4c17c2b8e35690ff30afd52d177
      /// # Safety
      ///
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15bd5584124 100644
+index a814d2e154c2bd10072deb9acd6bc21ce7c33396..de5db391ecf8984b9b0c841253e033d0191aebc6 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -959,6 +959,10 @@ pub struct RenderCommandEncoder {
+@@ -966,6 +966,10 @@ pub struct RenderCommandEncoder {
      drew: bool,
      /// A draw of the pass recorded: what the pass cleared may hold more than its clear colour.
      pass_drew: bool,
@@ -76,7 +76,7 @@ index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15b
      /// A memory barrier after draws that wrote no memory, which the next draw that reads an
      /// attachment pays.
      owed: bool,
-@@ -1076,6 +1080,8 @@ impl CommandBuffer {
+@@ -1091,6 +1095,8 @@ impl CommandBuffer {
                      wrote: false,
                      drew: false,
                      pass_drew: false,
@@ -85,21 +85,23 @@ index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15b
                      owed: false,
                      moved: Vec::new(),
                      shadowed: Vec::new(),
-@@ -5450,8 +5456,10 @@ impl RenderCommandEncoder {
+@@ -5603,9 +5609,11 @@ impl RenderCommandEncoder {
      }
  
      /// Ends the pass's rendering, has `record` record into the command buffer, and begins the
 -    /// rendering again, loading what it stored; the rendering's draws since it began are
--    /// unwritten again. Counted in
+-    /// unwritten again. When the rendering has not opened yet, `record` runs directly before the
+-    /// first begin with no interruption. Counted in
 +    /// rendering again: loading what it stored after a draw of the pass, whose result only the
 +    /// stored images hold, or with the pass's own load and clear operations before its first
 +    /// draw, where nothing has written an attachment and a load would read back what the begin
-+    /// already established. Counted in
++    /// already established. When the rendering has not opened yet, `record` runs directly before
++    /// the first begin with no interruption. Counted in
      /// [`Metrics::rendering_interrupts`](crate::Metrics::rendering_interrupts).
      fn interrupt(
          &mut self,
-@@ -5469,11 +5477,16 @@ impl RenderCommandEncoder {
-         unsafe { self.pass.end(&core.device, self.command) };
+@@ -5633,11 +5641,16 @@ impl RenderCommandEncoder {
+         }
          building.count(Metric::RenderingInterrupts);
          let recorded = record(building, core);
 +        let resumed = restart_loads_everything(self.pass_drew);
@@ -116,7 +118,7 @@ index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15b
          self.wrote = false;
          self.in_place_first_pending = true;
          recorded
-@@ -5757,6 +5770,12 @@ impl RenderCommandEncoder {
+@@ -5929,6 +5942,12 @@ impl RenderCommandEncoder {
      pub(crate) fn unrecorded(&self) -> u32 {
          self.dirty
      }
@@ -129,7 +131,7 @@ index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15b
  }
  
  /// Records the fields of `tests` that differ from `was`, the tests last recorded (every field
-@@ -5828,6 +5847,14 @@ unsafe fn record_reference(device: &ash::Device, command: vk::CommandBuffer, ref
+@@ -6000,6 +6019,14 @@ unsafe fn record_reference(device: &ash::Device, command: vk::CommandBuffer, ref
      }
  }
  
@@ -145,7 +147,7 @@ index e7ec603d1aa9b71027da2f5350fdd9d0b69d29af..ce179237d73baf72aa525d2f061ea15b
  /// A patch draw's patch index buffer and control-point index buffer, each with its offset, as
  /// Metal's validation takes them for a state of the control-point index type `index_type`: a
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 41b5a11b526e351b001668dff092a9a9d1244ed7..a4da45952d807a8f10a950333b25284a2e6928bb 100644
+index 573e0122fabe4c61151980342306e88a2934dd31..556a2f96bb001a845c8a98601238f539df20b732 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
 @@ -36,8 +36,10 @@
@@ -161,8 +163,8 @@ index 41b5a11b526e351b001668dff092a9a9d1244ed7..a4da45952d807a8f10a950333b25284a
  //! makes; and the clear values. Each command buffer keeps what its passes began until it retires,
  //! when their framebuffers are freed: a framebuffer names its views, which a texture frees as it
  //! goes and Vulkan may then give another view's handle, so none is kept past its pass. An imageless
-@@ -175,9 +177,9 @@ impl Shape {
-         }
+@@ -187,9 +189,9 @@ impl Shape {
+         shape
      }
  
 -    /// The same object with every attachment but a resolve's loaded: a pass's begin again after
@@ -174,7 +176,7 @@ index 41b5a11b526e351b001668dff092a9a9d1244ed7..a4da45952d807a8f10a950333b25284a
      pub(crate) fn resumed(&self) -> Shape {
          let mut shape = self.clone();
          for a in &mut shape.attachments {
-@@ -564,6 +566,20 @@ impl Shape {
+@@ -584,6 +586,20 @@ impl Shape {
              .map(|a| (a.load, a.stencil_load))
              .collect()
      }
@@ -195,7 +197,7 @@ index 41b5a11b526e351b001668dff092a9a9d1244ed7..a4da45952d807a8f10a950333b25284a
  }
  
  /// Whether `t`, a colour attachment below [`IN_PLACE_COLORS`], is its subpass's own input
-@@ -616,8 +632,9 @@ impl Begun {
+@@ -638,8 +654,9 @@ impl Begun {
          self.inputs
      }
  
@@ -220,10 +222,10 @@ index 17f67c6271fa306b7d385db22d1ef6ebe842fc44..f84830110e30178ed3f7b3a3cd87652c
  mod restore_batch;
  mod restore_waits;
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 358c9a4514eb839ebf90c32297a83b2046d4f678..aad1c9f3211a8eff66788400895de3650dfc89af 100644
+index 367973b650ffcb0ebb63bdc4a0828b3934b8f851..7247c0852a3fcbd0c6671c6601ebe2fc3c137d64 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -115,6 +115,34 @@ fn the_begin_again_loads_everything() {
+@@ -138,6 +138,34 @@ fn the_begin_again_loads_everything() {
      }
  }
  

@@ -44,7 +44,7 @@ index bedce006e928deabdff22b3f6691574c50318a35..7ad5d7d5aa5c3960e2298f11b66521f7
  }
  
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index d6eada65c811d296d987216ea16f1ba0e2f3e754..c8f904fbdd22581766dea5cca81a24d1d0a90a27 100644
+index cd60c13235f523ffaeb395c5831c8ce5beabbb33..9be30328de0769656f83ae050ef5f2d45f93461e 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 @@ -163,7 +163,8 @@
@@ -157,7 +157,7 @@ index d6eada65c811d296d987216ea16f1ba0e2f3e754..c8f904fbdd22581766dea5cca81a24d1
      }
  }
  
-@@ -1018,8 +1058,7 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
+@@ -1021,8 +1061,7 @@ pub(super) fn copy_in(copies: &[CopyUse]) {
              (&clock, at),
          );
      }
@@ -167,7 +167,7 @@ index d6eada65c811d296d987216ea16f1ba0e2f3e754..c8f904fbdd22581766dea5cca81a24d1
  }
  
  /// Tracks writing commits in flight over [`Kind::Drops`] copies so their `writers_in_flight` count
-@@ -1074,8 +1113,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+@@ -1077,8 +1116,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
      let mut tally = Tally::default();
      let copied_in = copied.copy_in(named.chunks(&Ranges::EMPTY, copied.len));
      tally.note(copied, copied_in, (&clock, began));
@@ -177,7 +177,7 @@ index d6eada65c811d296d987216ea16f1ba0e2f3e754..c8f904fbdd22581766dea5cca81a24d1
  }
  
  /// The completed handler, to run first of a command buffer's, that writes back into the pages
-@@ -1128,8 +1166,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+@@ -1131,8 +1169,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
          };
          tally.note(&u.copied, bytes, (&clock, at));
      }
@@ -187,7 +187,7 @@ index d6eada65c811d296d987216ea16f1ba0e2f3e754..c8f904fbdd22581766dea5cca81a24d1
      if skipped > 0 {
          crate::answer::count_kind_by(SKIPPED_AT_RESET_CODE, skipped);
          if !SKIPPED_AT_RESET_SAID.swap(true, Ordering::Relaxed) {
-@@ -1146,13 +1183,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+@@ -1149,13 +1186,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
  /// Whether the process logged its first copy left unmerged after a reset ([`merge_back`]).
  static SKIPPED_AT_RESET_SAID: AtomicBool = AtomicBool::new(false);
  

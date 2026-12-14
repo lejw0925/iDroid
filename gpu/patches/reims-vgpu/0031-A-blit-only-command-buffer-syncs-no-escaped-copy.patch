@@ -26,10 +26,10 @@ Test: a_blit_only_commit_scans_no_escaped_copy_on_vulkan,
 Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
 ---
  .../src/core/platform/command.rs              |   3 +-
- .../src/rt_platform/buffer.rs                 | 171 +++++++++++++++---
+ .../src/rt_platform/buffer.rs                 | 163 +++++++++++++++---
  .../src/rt_platform/command.rs                |  18 +-
- .../src/rt_platform/copied.rs                 |  20 +-
- 4 files changed, 179 insertions(+), 33 deletions(-)
+ .../src/rt_platform/copied.rs                 |  20 ++-
+ 4 files changed, 172 insertions(+), 32 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/command.rs b/crates/reims-vgpu-vulkan/src/core/platform/command.rs
 index 8f6d9a13c36e82663eb292642820d3d14cded188..cbc01b27d3870ba208f5ef30cdb1e399fb2bdbf7 100644
@@ -46,10 +46,10 @@ index 8f6d9a13c36e82663eb292642820d3d14cded188..cbc01b27d3870ba208f5ef30cdb1e399
  /// until the last of them goes; the list is the process's, so a use costs no pass over the copies
  /// of others.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a33698102367dcd96c2 100644
+index dcc18d000c17246ad83d255550469e02b55455fa..92a29829af1444b613a8ca09fc7e01f50006be7e 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -4060,6 +4060,42 @@ mod tests {
+@@ -4051,6 +4051,42 @@ mod tests {
          assert_eq!(commands.wait_until_completed(on), Ok(()));
      }
  
@@ -92,22 +92,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
      /// The length of the deferred buffers the tests make: 128 KiB.
      const DEFERRED_LENGTH: u64 = 0x2_0000;
  
-@@ -4916,7 +4952,13 @@ mod tests {
-         assert!(over(505, &surface(b"x420", bt2020, 10, (2, 1))).is_none());
-         assert!(over(505, &surface(b"x420", None, 10, (2, 1))).is_none());
-         assert!(over(500, &surface(b"444f", None, 8, (2, 1))).is_none());
--        assert!(over(500, &surface(b"420f", Some(SurfaceMatrix::P3D65), 8, (2, 1))).is_none());
-+        assert!(
-+            over(
-+                500,
-+                &surface(b"420f", Some(SurfaceMatrix::P3D65), 8, (2, 1))
-+            )
-+            .is_none()
-+        );
-         for (os_type, matrix) in odd {
-             assert!(over(503, &surface(os_type, matrix, 8, (4, 2))).is_none());
-             let made = over(542, &surface(os_type, matrix, 8, (4, 2)));
-@@ -6152,24 +6194,30 @@ mod tests {
+@@ -6183,24 +6219,30 @@ mod tests {
      /// whose GPU writes are dropped, where `drops`, else one whose pointer the GPU takes not
      /// (`POINTER_REFUSED`). The pages are never freed.
      fn over_a_copy(device: &RtObj<RtDevice>, drops: bool) -> OverACopy {
@@ -142,7 +127,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
                  options: vec![OptionSet::ResourceOptions(READ_ONLY)],
                  pinned_gpu_address: None,
                  contents: Some(bytes),
-@@ -6233,10 +6281,23 @@ mod tests {
+@@ -6264,10 +6306,23 @@ mod tests {
      fn compute_and_wait(
          queue: &<RtPlatform as crate::core::platform::Platform>::CommandQueue,
          cmds: Vec<ComputeCmd<'_, RtPlatform>>,
@@ -166,7 +151,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
          let encoder = commands.compute_encoder(on).expect("never a raise");
          let encoder = encoder.expect("a compute encoder");
          for cmd in cmds {
-@@ -6886,18 +6947,15 @@ mod tests {
+@@ -6917,18 +6972,15 @@ mod tests {
          }
      }
  
@@ -193,7 +178,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
          use crate::core::platform::command::EscapedCopies;
          use crate::core::platform::types::NsRange;
  
-@@ -6918,11 +6976,77 @@ mod tests {
+@@ -6949,11 +7001,77 @@ mod tests {
                  value: 0x55,
              };
              blit_and_wait_of(&queue, Some(&escapes), vec![fill]);
@@ -272,7 +257,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
      /// On the GPU the test holds: each copy whose identity escaped is declared to rt at each
      /// commit of its process's command buffers that syncs it, as a use that can write it, though
      /// no encoder binds or declares it, and nothing else is (`super::super::copied`'s docs,
-@@ -6930,10 +7054,11 @@ mod tests {
+@@ -6961,10 +7079,11 @@ mod tests {
      /// and a residency set of three members lists the copy under the one that lies over a copy,
      /// as the decoder lists at each member's note, and nothing for the other two, a Shared and a
      /// Private buffer of rt's own; a live copy no object of which escaped is listed nowhere. The
@@ -288,7 +273,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
      /// the Shared memory a command buffer binds (a fill of a Shared buffer shows it), it flushes
      /// the copies' blocks before the escaped commit's submission and flushes then invalidates
      /// them before its completion (rt's README, "Shared memory's coherence"), with no call
-@@ -7014,7 +7139,7 @@ mod tests {
+@@ -7045,7 +7164,7 @@ mod tests {
              );
  
              let before = coherence();
@@ -297,7 +282,7 @@ index 60a27f897f774ef50e42a6a248c8eac5493a5b07..6f92802f31bf24cf7bb98a3369810236
              let [
                  flushed,
                  flushed_bytes,
-@@ -7111,7 +7236,7 @@ mod tests {
+@@ -7142,7 +7261,7 @@ mod tests {
              range: NsRange::new(0, 64),
              value: 0x33,
          };
@@ -365,10 +350,10 @@ index f83ef664f200d60bfe359029fde90c5fe8c36c12..25a3f2049de5cd0206ea6a652feae344
                          let (mark, kept) = (self.opened(), self.kept.clone());
                          let targets = render_pass_descriptor.targets();
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index ec94270f93322f3ce31aa8809c59ad3fafa6d355..829a95f5b00c6319d0d3589d17584a393fdf5826 100644
+index cdeb97b003d0595d648b2fe426efb29b5d549696..b0f1ce46e7c06453df0d71da2257222dc9befc00 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -57,9 +57,10 @@
+@@ -60,9 +60,10 @@
  //!   `EscapedCopies`: a buffer's `gpuAddress` read, written by an argument encoder, under a
  //!   texture whose `gpuResourceID` was read, or added to a residency set; a heap from its make)
  //!   may be reached through memory with no use naming it, so each commit of its process's command
@@ -382,7 +367,7 @@ index ec94270f93322f3ce31aa8809c59ad3fafa6d355..829a95f5b00c6319d0d3589d17584a39
  //! - **Declared to rt at the commits that sync it once it escaped** ([`declare`], from
  //!   `super::command`'s commit, before rt is handed the command buffer): rt flushes and
  //!   invalidates only the Shared memory a command buffer's bindings and declarations name (rt's
-@@ -1003,14 +1004,21 @@ impl Used {
+@@ -1014,14 +1015,21 @@ impl Used {
          }
      }
  

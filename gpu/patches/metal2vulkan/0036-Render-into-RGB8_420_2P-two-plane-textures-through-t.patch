@@ -672,7 +672,7 @@ index be4b59dd312f6a8451472f34efd5c682877907b9..bfe926a3d5eea874494533e42bd0adda
 -891df5d7325e64761365dbb8d665ed01b541c0845c8c41cda72005ec70e04c71
 +9386e50588c93e8f6295a216722a81e0d270503f4c56689533a0b5c6a264d906
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index ab70f71d51a6bf908639c33c89c7cbd504fb9453..1a23aa574e95a79211f89a3082241d62ff064ae8 100644
+index 074052a42933be7bfbee78f1bf9d222a150f6855..57b70c4516d7605d60aa31dbd356f8df828a525d 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 628;

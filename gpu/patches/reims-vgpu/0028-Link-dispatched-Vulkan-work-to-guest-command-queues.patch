@@ -75,7 +75,7 @@ index 537d32449964302a655e7cc460ffdada07ba80ce..f83ef664f200d60bfe359029fde90c5f
              }
              // Its error is made before core's handlers run, as rt completes it, so a lost
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 88ac7d9602b0ae84dfe446dc1ae630213a17fcfd..e2c54952307ccd8ab3cd02144280b663a2119c16 100644
+index ab15848b322e2654751c76d33e5a9204bb1c3f4a..419cdb71e170a6c61e52830672b06ac2ba0d3d4e 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 @@ -2410,6 +2410,10 @@ impl<P: Platform> GraphicsDecoder<P> {
@@ -97,7 +97,7 @@ index 88ac7d9602b0ae84dfe446dc1ae630213a17fcfd..e2c54952307ccd8ab3cd02144280b663
          let in_flight = InFlight::new(&counts.in_flight, &counts.out);
          let mut events = EventOps::default();
          let carried = event_ops(ops);
-@@ -11767,7 +11772,7 @@ mod tests {
+@@ -11823,7 +11828,7 @@ mod tests {
                  let mut fields = l.splitn(3, ' ');
                  let (_, thread, rest) = (fields.next()?, fields.next()?, fields.next()?);
                  let kind = rest.split(' ').next()?;
@@ -106,7 +106,7 @@ index 88ac7d9602b0ae84dfe446dc1ae630213a17fcfd..e2c54952307ccd8ab3cd02144280b663
                      .contains(&kind)
                      .then_some((thread, rest))
              })
-@@ -11780,9 +11785,11 @@ mod tests {
+@@ -11836,9 +11841,11 @@ mod tests {
              rests,
              [
                  "cbbegun 1 7",
