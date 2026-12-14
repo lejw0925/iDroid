@@ -15,10 +15,13 @@
 
 #include "battery.h"
 #include "darwin.h"
+#include "fileport.h"
+#include "sensors.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "identity.h"
 #include "torch.h"
+#include "wifi.h"
 #include "commpage.h"
 #include "loader.h"
 #include "log.h"
@@ -46,9 +49,9 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--guest-env KEY=VALUE | --guest-env-all KEY=VALUE]... "
-          "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
-          "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "
+          "[--guest-env KEY=VALUE | --guest-env-all KEY=VALUE | --system-env KEY=VALUE]... "
+          "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+          "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--kstats | --kstats-window MS] /guest/program [args...]\n");
   exit(2);
 }
@@ -94,6 +97,7 @@ int main(int argc, char** argv) {
   const char* torch_socket = nullptr;
   bool kstats = false;
   int kstats_window = 0;
+  const char* wifi_socket = nullptr;
   int first_pid = -1;
   const char* envs[64];
   int nenv = 0;
@@ -105,10 +109,10 @@ int main(int argc, char** argv) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
     else if (!strcmp(argv[i], "--log") && i + 1 < argc) g_log_mask |= parse_log(argv[++i]);
     else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
-    else if ((!strcmp(argv[i], "--guest-env") || !strcmp(argv[i], "--guest-env-all")) &&
-             i + 1 < argc && proc::g_nguest_env < proc::kMaxGuestEnv) {
-      const bool all_programs = !strcmp(argv[i], "--guest-env-all");
-      proc::g_guest_env[proc::g_nguest_env++] = {argv[++i], all_programs};
+    else if ((!strcmp(argv[i], "--guest-env") || !strcmp(argv[i], "--guest-env-all") ||
+              !strcmp(argv[i], "--system-env")) && i + 1 < argc && proc::g_nguest_env < proc::kMaxGuestEnv) {
+      proc::g_guest_env_all[proc::g_nguest_env] = strcmp(argv[i], "--guest-env") != 0;
+      proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
     }
     else if (!strcmp(argv[i], "--probe-after") && i + 1 < argc) g_probe_after = static_cast<uint32_t>(atoi(argv[++i]));
     else if (!strcmp(argv[i], "--poke") && i + 1 < argc) {
@@ -145,6 +149,7 @@ int main(int argc, char** argv) {
       if (deg == 0 || deg == 90 || deg == 180 || deg == 270) iokit::g_touch_rotate = deg;
     }
     else if (!strcmp(argv[i], "--torch-socket") && i + 1 < argc) torch_socket = argv[++i];
+    else if (!strcmp(argv[i], "--wifi-socket") && i + 1 < argc) wifi_socket = argv[++i];
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
       // The panel's refresh rate. The framebuffer here reports no timing, so Core Animation
       // takes its display's beat from its default (60 a second) or from this variable of its
@@ -159,6 +164,7 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
+    else if (!strcmp(argv[i], "--gpu-only") && i + 1 < argc) gpu::allow_only(argv[++i]);
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--kstats")) kstats = true;
@@ -174,7 +180,14 @@ int main(int argc, char** argv) {
   const char* program = argv[i];
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
 
+  rlimit was, files;
+  bool have_limits = fileport::raise_open_files(was, files);
   log_init();
+  if (!have_limits) logf("ikernel: cannot read open-file limit");
+  else if (files.rlim_cur != was.rlim_cur || files.rlim_cur <= fileport::kPrivate)
+    logf("ikernel: open files per process: %llu, was %llu%s",
+         static_cast<unsigned long long>(files.rlim_cur), static_cast<unsigned long long>(was.rlim_cur),
+         files.rlim_cur <= fileport::kPrivate ? ": too few for fileports" : "");
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   if (display) {
@@ -212,9 +225,14 @@ int main(int argc, char** argv) {
   shm::init();
   iokit::init_panel_power();
   battery::init();  // before the first fork: every guest process reads the same report
+  sensors::init();  // the same for location fixes
+  wifi::init();
+  if (wifi_socket) wifi::enable();
   iokit::init();
   if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
     logf("ikernel: battery link: no initial reading");
+  if (wifi_socket && hostlink::serve_wifi(wifi_socket) && !wifi::wait_for_report())
+    logf("ikernel: wifi link: no initial reading");
   torch::init();  // before the first fork: shared torch state and requests
   if (torch_socket) hostlink::serve_torch(torch_socket);
   // launchd is pid 1; other first programs (tests) get an ordinary pid, since pid 1
@@ -222,11 +240,14 @@ int main(int argc, char** argv) {
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;
   ipc::init(first_pid);
   proc::init_first(first_pid);
+  fileport::init();
   memobj::init();
   iosurface::init();
   iokit::init_input();
   // A GPU device recorded on a host: the accelerator Metal finds answers for it.
   if (gpu_host ? !gpu::use_host(gpu_host) : gpu_record && !gpu::use_record(gpu_record)) exit(2);
+  // A boot: CoreVideo's rows at the alignment IOSurface's are, before cfprefsd starts.
+  if (first_pid == 1) gpu::write_corevideo_alignment();
   vm::reserve_all();
   install_signal_handlers();
   install_seccomp();

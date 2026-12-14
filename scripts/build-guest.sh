@@ -12,6 +12,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
   extra=
   case "$name" in
     surfaceport) extra="-framework CoreFoundation -framework IOSurface" ;;
+    postersnapshot) extra="-framework UIKit -framework QuartzCore -framework CoreGraphics" ;;
     metaldev|metalblurcheck|metalheap) extra="-framework Metal" ;;
     metalheapresident)
       # Its compute kernel's source is in the test, between markers; compiled here and carried in
@@ -36,7 +37,12 @@ for src in tests/guest/*.c tests/guest/*.m; do
   esac
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g \
     -fobjc-arc -framework Foundation -framework IOKit $extra -lsqlite3 "$src" -o "build/guest/$name"
+  # csreplace reads its own signature (csops), so it needs one: the iOS link leaves none.
+  if [ "$name" = csreplace ]; then codesign -f -s - "build/guest/$name"; fi
 done
+# location's reader: the same program, entitled to the host's fix (tests/guest/location.c).
+cp build/guest/location build/guest/location-reader
+codesign -f -s - --entitlements tests/guest/location-reader.entitlements build/guest/location-reader
 # The ABI tests (tests/abi), each built twice from the one source: for iOS, as abi-NAME beside
 # the others, to run under ikernel; and for this Mac itself (build/abi/xnu), whose XNU says
 # what they have to record (scripts/test-abi.sh).

@@ -1,5 +1,9 @@
 # Hardware rendering
 
+The app uses CPU rendering on Android 10. The GPU host needs Android 11 or later.
+On Android 11 the display link assigns each live buffer an ID until the reader removes it.
+On Android 12 and later it uses the platform buffer IDs.
+
 iOS draws with Metal. Here Metal's commands are carried out by the Android device's GPU
 through Vulkan, with [reims-vgpu](https://github.com/steelbrain/reims-vgpu) (a
 paravirtual Metal device made for macOS guests) doing both ends of it:
@@ -28,9 +32,9 @@ same thing as adb's shell user, for development.
 
 | Path | What |
 | --- | --- |
-| `gpu/patches/` | this tree's changes to the two upstream sources, each against one commit, a series of patches for each, one change a patch: `reims-vgpu/` (the library's Android port, its Android window, the bundle's iOS changes) and `metal2vulkan/` (driver workarounds, the floor's optional features, the XR10 blends). `reims-vgpu/prepare.sh` runs `android-as-linux.py`, the mechanical first step of the port, on the pinned commit before the series: the patches hold only what was written by hand ([The patches](#the-patches)) |
+| `gpu/patches/` | this tree's changes to the upstream sources, each against one commit, a series of patches for each, one change a patch: `reims-vgpu/` (the library's Android port, its Android window, the bundle's iOS changes), `metal2vulkan/` (driver workarounds, the floor's optional features, the XR10 blends), and `mesa/` (Android gralloc modifier import for Turnip). `reims-vgpu/prepare.sh` runs `android-as-linux.py`, the mechanical first step of the port, on the pinned commit before the series: the patches hold only what was written by hand ([The patches](#the-patches)) |
 | `gpu/sources.lock` | the upstream sources and the commit of each this tree is made against |
-| `gpu/host/` | `gpu-host`, and `vulkan_shim.c`, the Vulkan loader of a host given `--driver` (Turnip through libadrenotools, [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)) |
+| `gpu/host/` | `gpu-host`, `vulkan_shim.c` for `--driver` (Turnip through libadrenotools, [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md)) and `vulkan_adapt.c` for `--adapt` (Vulkan 1.1 and 1.2) |
 | `gpu/bundle/compat/` | what the iOS SDK lacks for the bundle's build: a few headers, and the link stub of the private IOGPU framework; `watch/`: two constants of Metal that watchOS's does not export, for the watch's bundle (the same objects linked once more and marked as watchOS's, `build/gpu/bundle-watch`, which `build-apk.sh` packs as `assets/gpu-watch`) |
 | `gpu/record/` | `record-device.c` writes what a driver reads of a device before it opens a context; `adreno840.igdv` is that record of an Adreno 840 (ikernel `--gpu-record FILE` answers the bundle from it with no host: a device object and nothing drawn) |
 | `gpu/tests/` | tests run on the device |
@@ -58,8 +62,20 @@ Besides the device and build requirements ([README.md](../README.md),
   (`M2V_SMALL_FLOOR`; floor.rs, `small`: `shaderOutputLayer` not required, compute
   workgroups of 512), and the GPU then draws for the apps alone, the window server
   compositing on the CPU (`--gpu-not backboardd`, with fwprep's `idroid-restore-apps`).
-  Tested on ARM Mali-G78 (Google Pixel 6 / Tensor, driver `v1.r54p3`), which a phone's
-  system cannot use (it blends into `R32Float`);
+  On ARM Mali-G78 (Google Pixel 6 / Tensor, driver `v1.r54p3`, Vulkan 1.4.305),
+  apps and wallpaper extensions can use Metal under the small floor while
+  `backboardd` composites on the CPU. This driver needs no API translation.
+  For a phone without the [adapter](#vulkan-adapter), or if that attempt fails,
+  the app can still accelerate just the built-in wallpaper extensions and the
+  camera service. To try this services-only mode in a development boot, start the host with
+  `M2V_SMALL_FLOOR=1` and pass `--gpu SOCKET --gpu-only MercuryPosterExtension
+  --gpu-only CollectionsPoster` to ikernel. When the guest has the Camera2 provider
+  (`/System/Library/MediaCapture/ISP.mediacapture`), add `--gpu-only cameracaptured`
+  and omit `--gpu-not cameracaptured` from the development script's options. The
+  preview graph needs Metal even when Camera.app draws on the CPU. If the service
+  cannot use the GPU, ikernel omits the camera for that boot. A `no-gpu` file still
+  disables the host. The CPU window server needs standard-gamut snapshots and PNG
+  gallery resources. The Android app sets aside previous ATX scratch caches on upgrade.
 - [rustup](https://rustup.rs). The reims-vgpu working copy names its toolchain (a dated
   nightly, installed on first use); that toolchain needs the Android target:
   `rustup target add aarch64-linux-android` run inside `work/src/reims-vgpu`.
@@ -105,9 +121,31 @@ compiler to run (`xcrun: unable to find utility "metal"`); `RVG_COMMITTED_METALL
 environment takes the metallibs committed in the working copy instead, the path a Linux host always
 takes, whose record is checked against these sources the same way. It is the opt-in and nothing else:
 a Mac whose Xcode has a compiler that runs takes the committed metallibs too when the variable is
-set, and the build says so, because those are the ones it then links. The APK workflow sets it:
-with it the build script watches nothing of Xcode's, so the target directory the workflow keeps
-between runs is not built again on each runner.
+set, and the build says so, because those are the ones it then links. The APK workflow builds the
+library on a Linux runner, which takes them anyway; only the guest's parts and the Metal bundles
+are built on a Mac there.
+
+### Vulkan adapter
+
+To include the adapter without building Mesa, use these GPU build steps before
+`scripts/build-apk.sh`. The `driver` target also includes the adapter.
+
+```sh
+scripts/gpu-sources.sh reims-vgpu metal2vulkan libadrenotools
+scripts/build-gpu.sh lib bundle host shim
+```
+
+For a phone, setup and boot try each driver at the normal floor first. If none
+qualifies, the app retries the system driver with `M2V_SMALL_FLOOR=1` and
+`gpu-host --adapt`. On success it passes `--gpu-not backboardd` to ikernel.
+The CPU compositor needs the same standard-gamut PNG snapshots in this mode
+as in services-only mode.
+
+On Vulkan 1.1 and 1.2, the adapter implements the Vulkan 1.3 operations used by
+metal2vulkan through extensions or equivalent older commands. Device creation
+still checks features such as buffer device addresses, timeline semaphores
+and descriptor indexing, and the small floor still needs 512 invocations per
+compute workgroup. A version number alone cannot establish compatibility.
 
 ## The development boot
 
@@ -143,7 +181,6 @@ scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from th
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
 scripts/test-gpu.sh --script gpu/tests/stress.sh       # several at once, one killed in flight
 scripts/test-gpu.sh --script gpu/tests/kill.sh         # killed at points of its run
-scripts/test-gpu.sh --script gpu/tests/surface-close.sh # release IOSurface blocks after guest exit
 ```
 
 `test-gpu.sh` runs a program with a host of its own (its own socket and directory), this
@@ -187,46 +224,54 @@ gpu/perf/boot-wait.sh           # boots with --log frames, opens the app, unlock
 gpu/perf/cpu.sh                 # until it shows the system quiet (a few minutes)
 gpu/perf/drag.sh                # Home Screen pages; `drag.sh settings` scrolls Settings,
                                 # `flick` flings the pages, `ends` flings past the last and first
-gpu/perf/drag.sh home 110       # about two minutes of repeated swipes
-gpu/perf/drag.sh library 14    # open App Library first, then run the vertical scroll test
 ```
 
-All three take `IDROID_TARGET`. With `app`, set `IDROID_PACKAGE` to select a local
-build installed under another package name, and `IDROID_ACTIVITY` if that build also
-moved `MainActivity` to another Java package. `boot-wait.sh` restarts the guest with
-frame logging in `files/ikernel.args`. The other scripts read the app's logs and processes.
+All three take `IDROID_TARGET`: with `app`, `boot-wait.sh` has the app boot its own
+system anew (the frame log through `files/ikernel.args`, for that boot), and the other
+two read the app's log and processes.
 
-`drag.sh` prints guest swaps, GPU host submissions to the app, and a frame-timing report:
-fps, p50/p95/p99 intervals, the longest interval, and counts of intervals ≥24 ms and
-≥100 ms. It samples the panel layer's latency history throughout the drag and counts each
-interval once; intervals that a late poll lost from the layer's ring are reported as
-capture discontinuities with the percentage of the capture measured, so a clean fps does
-not pass for a complete trace. When the history is empty, it subtracts the layer's
-TimeStats histogram before the drag from the one after and reports approximate intervals,
-p99 from the histogram's buckets, with capture continuity unknown. The swipe
-coordinates scale to the display. If Settings has moved, set `IDROID_SETTINGS_ICON`
-to its center in normalized guest coordinates. For example, use
-`IDROID_SETTINGS_ICON="0.615 0.47" gpu/perf/drag.sh settings 16` on the tested Vivo layout.
+`drag.sh` prints ikernel's swaps a second and the frames on the glass. It needs root on
+the phone, and its coordinates are one phone's. It saves overlapping snapshots of the
+panel layer's SurfaceFlinger timestamps in `build/gpu/latency.txt`. Run
+`python3 gpu/perf/present.py build/gpu/latency.txt` to measure them again. The rate is
+the number of intervals from the first new frame to the last divided by their span,
+including stops between swipes. The first presentation of a ready buffer counts once,
+as does a refresh. A changing period or a lost window invalidates the run. This measures
+presentation cadence. Timing from finger down to lift also needs the input timestamps.
 
-The library mode sends vertical gestures through the guest panel link. Confirm that App Library
-is visible before the run. On devices that raise the refresh rate only for native Android input,
-check the display mode when comparing this workload with Home Screen or Settings runs.
-Pass a repeat count after `home`, `settings`, `library`, or `flick` to run a longer test.
-The script needs root on devices where the ADB shell lacks input injection permission.
+For a sustained 120 Hz check, keep the app in front, confirm the actual period in each
+snapshot (about 8.33 ms) and keep the same guest size and scale across builds. Record the
+temperature at both ends. Compare a drag between pages separately from a drag past the
+first page, where Today and its widgets also appear.
 
-For an idle-start swipe, enable ikernel's `--log frame-stages` and save the
-panel layer's SurfaceFlinger latency history and the ikernel log immediately
-after the gesture. The timing report can use the final single-finger
-gesture when the log contains both touch down and up:
+On Android 12 and later, a phone's single-finger drag past touch slop can wait for
+SurfaceFlinger to commit the preceding buffer. Only the display listener waits, for
+at most one refresh, when the guest and display rates match at 90 Hz or above. Each
+move renews this policy for 40 ms without extending a pending wait. A flick at lift
+gets the existing half-refresh limit. A new touch or another finger cancels the wait.
+Compare ready-to-present time as well as frame rate when testing the policy. That
+interval excludes the input, guest and rendering work before the buffer became ready.
+
+The Vivo measurement mode in `drag.sh` also prints guest swaps, GPU host submissions to
+the app, and a frame-timing report with p50/p95/p99 intervals, the longest interval, and
+counts of intervals at least 24 ms and 100 ms. It samples the panel layer's latency history
+throughout the drag and counts each interval once. A late poll that loses entries from the
+layer's ring appears as a capture discontinuity with the percentage of the capture measured.
+When the history is empty, the report uses the before-and-after TimeStats histogram and marks
+capture continuity unknown. Coordinates scale to the display. Set `IDROID_SETTINGS_ICON`
+to the Settings icon center in normalized guest coordinates if its position changes. The
+`library` mode sends vertical gestures through the guest panel link, so open App Library first.
+
+For an idle-start swipe, use `--log frame-stages` and keep the panel layer's latency history
+and ikernel log immediately after the gesture. The timing report can select the last
+single-finger gesture from the log:
 
 ```sh
 python3 gpu/perf/frame-timing.py "$LAYER" latency.txt --touch-log ikernel.log
 ```
 
-The report measures intervals with both presents between guest touch down
-and up. It also reports the time from touch down to the first recorded
-present, which can include a buffer queued before the swipe, and how many
-intervals were ≥24 ms during the touch.
+The report measures intervals with both presents between guest touch down and up. It also
+reports touch-down to first recorded present and the number of intervals at least 24 ms.
 
 Things that make the numbers lie: a system just booted (busy for minutes); a warm phone
 (it holds its processors' clocks down); a vendor that caps the refresh rate (MIUI: 60 Hz
@@ -245,6 +290,18 @@ command buffer completes, so it takes about a second of every second at any fram
 `--no-frame-hint` runs the host with no performance hint session
 (`gpu/host/frame_hint.hpp`), which keeps the CPUs of the host's threads fast while frames run
 long: compare the two on a phone whose governor holds its CPUs slow.
+
+`gpu-host --env M2V_TRACE_PASSES=16` samples one in 16 Metal command buffers. The
+`m2v-passes` line on retirement gives CPU recording, commit, scheduling and retirement
+times, GPU start and duration, then render encoders (`R`) and compute dispatches (`C`).
+Times are in nanoseconds. Without calibrated command-buffer timestamps, `start=? ns=?`
+leaves the per-pass durations available from their own query pairs. A missing pair
+shows `?` for that interval. Each colour lists its slot, texture index, format, storage,
+Metal load and store, then initial Vulkan load and store numbers. For example
+`DontCare+DontCare>1+0~6@0` means clear and initially store, final discard mask 0x6
+(slots 1 and 2), no interruptions. The mask and interruption count apply to the whole
+render encoder. Each interval includes preceding GPU stalls. A sample fits 256 intervals
+and reports truncation. Leave the variable unset for frame-rate comparisons.
 
 `--trace-draws` is `--trace` with each render pass opened up: the fragment function of
 every pipeline the pass sets, with `*N` for the draws made with it, the scissors, the
@@ -267,9 +324,8 @@ one per line, which replaces the host's `-v` for that boot.
 ## Finding out what happens
 
 - `adb shell kill -USR1 $(adb shell cat /data/local/tmp/idroid-gpu/host.pid)`: the host's
-  rings, queues, buffer operations, display events, surfaces, and library counters go into
-  `host.log`. Send it twice, 2–60 seconds apart, for presentation and CPU pacing
-  measurements over that interval. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
+  rings, queues, each buffer's operations, the display's events and the surfaces, into
+  `host.log`. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
   ended the host once). The app's host: `adb shell run-as dev.idroid.panel sh -c 'kill
   -USR1 $(pidof libgpuhost.so)'`, into `files/gpu-host.log`.
 - `adb shell kill -30 PID`: a guest process's threads, into `boot.log`
@@ -277,16 +333,12 @@ one per line, which replaces the host's `-v` for that boot.
   `files/ikernel.log`.
 - `HOST_ENV='REIMS_VGPU_LOG=warn,reims_vgpu::trip=debug'`: the library's own times for
   each stage of a command buffer (it costs frame rate).
-- `REIMS_VGPU_TRACE` set to a writable file path records command buffer
-  timestamps. Join a `cbcommit` row to `cbdone` by the runtime buffer address
-  and commit number. The commit also gives the guest command buffer ID
-  (`0` for runtime work without a guest ID). Match that ID to `cbroute` to
-  find the guest queue ID and sequence number. Separate Vulkan submissions
-  from one guest command buffer share the same guest ID. Match the queue ID
-  and sequence number with `queue=` and `seq` in the host's `cb` line to read
-  the command summary from `--trace` or `--trace-draws`.
-- `ikernel --log frames`: besides the swaps, the calls made to the host a second, with
-  their time.
+- `REIMS_VGPU_TRACE` set to a writable file path records command-buffer timestamps. Match
+  `cbcommit` and `cbdone` by runtime buffer address and commit number, then use the guest
+  command-buffer ID to locate its queue and sequence in `cbroute` and the host's `cb` line.
+- `ikernel --log frames`: besides the swaps, each process's `gpu calls:` line gives the
+  time spent in calls, the slowest selector and the count returning an error. Match the
+  host PID to the client in gpu-host's log. Completion waits (0x107) are excluded.
 - `tests/guest/metaltri.m` also builds and runs on a Mac against the Mac's Metal: what a
   test expects is worth checking there before the transport is blamed.
 
@@ -316,6 +368,15 @@ active), emitting an explicit load-to-first-read `BY_REGION` barrier, and using 
 two-subpass own-inputs `VkRenderPass` on Qualcomm proprietary drivers for single-sample
 passes with ≥ 1 colour attachment to avoid an Adreno FlexRender direct-mode vs. GMEM
 split bug (which also affects `VK_KHR_dynamic_rendering_local_read`).
+
+An uninterrupted colour pass with a stored output can omit the final write-back of
+cleared `Memoryless` scratch colours whose Metal store is `DontCare`. In the render
+pass object path, the first drawing subpass can record into a secondary command buffer.
+This lets the primary choose compatible stores after the draws. A barrier or copy that
+interrupts rendering forces the original stores before the next load. The initial zero
+clear, subpass ordering and load-to-read dependency stay in place. Late stores, queries,
+depth or stencil, additional planes, resolves, multisampling and layered rendering keep
+their stores. The dynamic rendering path is unchanged.
 
 For ARM Mali drivers that report `VK_EXT_robustness2::nullDescriptor` (tested on
 Mali-G715 `v1.r54p3` / Pixel 9a and Mali-G2 Ultra NX `v1.r56p0` / MT6995),
