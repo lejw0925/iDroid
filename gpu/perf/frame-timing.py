@@ -62,27 +62,40 @@ def latency(path, window=None):
     longest_gap = 0
     longest_offset = None
     previous_end = None
+    first_observed = None
     discontinuities = []
     down, up = window if window is not None else (0, 1 << 62)
-    # Each snapshot starts with the refresh period on a line of its own.
-    for snapshot in re.split(r"^\d+[ \t]*$", path.read_text(), flags=re.M):
+    # Each poll is written with a comment header by vivo-interaction.sh, then a
+    # SurfaceFlinger latency dump. Legacy captures use the refresh period as header.
+    content = path.read_text()
+    snapshots = re.split(r"^# .*\n", content, flags=re.M)
+    if len(snapshots) == 1 or not content.lstrip().startswith("# "):
+        snapshots = re.split(r"^\d+[ \t]*$", content, flags=re.M)
+    for snapshot in snapshots:
         times = set()
         for line in snapshot.splitlines():
             columns = line.split()
             if len(columns) == 3 and columns[1].isdigit():
                 present = int(columns[1])
+                # SurfaceFlinger's unpresented/invalid timestamp sentinel is INT64_MAX.
+                # It can appear in an otherwise valid three-column row on vendor builds.
                 if 0 < present < (1 << 62):
                     times.add(present)
         if not times:
             continue
+        if first_observed is None:
+            first_observed = min(times)
         new_times = sorted(present for present in times
                            if previous_end is None or present > previous_end)
         if not new_times:
             continue
         # Only connect overlapping snapshots. A missed poll can let the ring overwrite data.
         if previous_end is not None:
-            if previous_end in times:
-                new_times.insert(0, previous_end)
+            overlap_times = sorted(present for present in times if present <= previous_end)
+            if overlap_times:
+                # The ring need not retain the exact previous endpoint. Connect the
+                # latest overlapping present to the new rows to bridge adjacent polls.
+                new_times.insert(0, overlap_times[-1])
             elif max(previous_end, down) < min(new_times[0], up):
                 discontinuities.append(min(new_times[0], up) - max(previous_end, down))
         previous_end = new_times[-1]
@@ -90,7 +103,7 @@ def latency(path, window=None):
         if not new_times:
             continue
         if first_present is None:
-            first_present = new_times[0]
+            first_present = first_observed
         origin = window[0] if window is not None else first_present
         for a, b in zip(new_times, new_times[1:]):
             gap = b - a

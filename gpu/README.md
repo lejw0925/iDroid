@@ -321,6 +321,26 @@ on its own, `h` in a heap, `b` over a buffer, `l` linear over one, `i` an IOSurf
 library's own diagnostics in a working copy. In the app both go in `files/gpu-host.args`,
 one per line, which replaces the host's `-v` for that boot.
 
+### Vivo baseline and temporary GPU frequency diagnostic
+
+`gpu/perf/vivo-baseline.sh` records device properties, GPU and skin temperatures,
+thermal status, GPU frequency, crash-buffer contents, runtime logs, and
+SurfaceFlinger presentation timestamps. It requires `IDROID_TARGET=app` and a
+running panel. `gpu/perf/vivo-interaction.sh` performs a ten-minute panel-link pass
+through Home Screen swipes, Settings scrolling, Photos, Safari, multitasking, and
+Control Center while it collects frame and thermal samples. Set
+`VIVO_DURATION_SECONDS` for a short diagnostic run. Use the panel link for input
+and avoid `screencap` on the Vivo because its vendor mapper can crash. `--cooldown`
+waits ten minutes before baseline collection. Results default to
+`work/vivo/baseline/<UTC timestamp>` and `VIVO_OUT` can select another directory.
+
+`gpu/perf/vivo-gpu-tune.sh` is installed for an explicit root diagnostic only.
+Check `status` first. `enable MIN_FREQ_HZ [SECONDS]` saves the Mali `min_freq`,
+applies a temporary floor for at most ten minutes, and restores it on timeout,
+thermal status 2 or higher, GPU temperature 80 °C, skin temperature 43 °C, or
+when the iDroid host exits. `disable` and `restore` return the saved value.
+The tool does not modify voltage or thermal policy. It does not run automatically.
+
 ## Finding out what happens
 
 - `adb shell kill -USR1 $(adb shell cat /data/local/tmp/idroid-gpu/host.pid)`: the host's
