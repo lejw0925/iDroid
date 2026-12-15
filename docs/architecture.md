@@ -254,8 +254,10 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   creates its containers, moves it in, and triggers an app database rebuild so it appears on
   the last Home Screen page. Only unencrypted apps run (App Store downloads are encrypted).
   The installer preserves interrupted transactions and ad-hoc signs unsigned arm64 binaries.
-  A scene-based arm64 smoke IPA was installed, opened, relaunched with its launch counter intact,
-  and covered with an older version on the Vivo V2419A.
+  A scene-based arm64 smoke IPA passed preflight, appeared on the Home Screen, and displayed a
+  UIKit scene on the Vivo V2419A. Its launch counter reached 2. One attempted update returned
+  to the previous bundle after LaunchServices registration; a successful version replacement
+  has not yet been verified.
 
 ## Guest networking
 
