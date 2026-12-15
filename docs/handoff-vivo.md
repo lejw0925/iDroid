@@ -21,6 +21,12 @@ Continue improving iDroid on the rooted Vivo V2419A. The requested targets are a
 
 The objective is still open. The sustained measurements so far fall short of 120 FPS, and the isolated GPU timing gains have yet to establish a 100× improvement over the starting build.
 
+## 2026-12-15 upstream PR 1941 integration
+
+Integrated Watcharapong Namsaeng's upstream PR #1941 (metal2vulkan patches 0051-0055) on top of the Vivo patch series: traced passes name their bound pipelines, two-plane sampling computes Metal's nearest texel only for nearest samplers and addresses it inside that branch, and extended-range decode/pixel scaling run only where the slot word asks for them (with the decode built inside its branch). The metal2vulkan series is now 55 patches; `SEMANTICS_VERSION` is 2439. The runtime-source validation test passed, and the GPU library/host/APK were rebuilt and installed in place over the same debug certificate (UID 10349 and the firmware data were preserved). APK version `0.8-158-g19fca65` (669), SHA-256 `e9d2c8f8c19088a77b8ab63ca25986b8a40e5db8a09ea11ca7aeef221a34d5e5`.
+
+On the Vivo, the updated app boots to the Home Screen, shows the same wallpaper/icons as before (two-plane rendering intact), keeps ~150 guest processes alive, and `scripts/test-gpu.sh /usr/local/bin/metaltri` exits 0 with an empty Android crash buffer for iDroid entries. Home Screen swipe baseline: 117.4 FPS over 21.3 s (2499 intervals), 8.3 ms median, 8.4 ms P95, 16.6 ms P99, 91.5 ms longest interval at the start, 0 intervals ≥ 100 ms, 5 intervals ≥ 24 ms; short 8-pair run 116.0 FPS versus 112.7 FPS before the PR. Settings scroll over 6.5 s: 102.5 FPS, 16.6 ms P95, 232.8 ms longest at +0.258 s, 2 intervals ≥ 100 ms (100.5 FPS and 3 intervals ≥ 100 ms before). Sustained 120 FPS and the transition/blur tails remain open.
+
 ## Device and firmware
 
 - Device V2419A, Vivo X200 Pro mini, Android 15, MT6991, Mali-G925-Immortalis MC12, vendor Vulkan r49p1.
