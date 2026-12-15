@@ -197,7 +197,7 @@ static int read_with_rights(int fd, void* buf, size_t n, int* passed) {
 static int write_all(int fd, const void* buf, size_t n) {
   size_t put = 0;
   while (put < n) {
-    ssize_t w = write(fd, (const char*)buf + put, n - put);
+    ssize_t w = send(fd, (const char*)buf + put, n - put, MSG_NOSIGNAL);
     if (w < 0 && errno == EINTR) continue;
     if (w <= 0) return -1;
     put += (size_t)w;

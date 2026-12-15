@@ -323,7 +323,10 @@ a one-boot launchd job like the one in `scripts/test-audio.sh`, with arguments
 `/usr/local/bin/dnslookup example.com. 20`. The last argument delays the test by
 20 seconds for configd. With network access it should print an IPv4 address and
 `done`. It calls libc first, then checks the local DNS server's empty AAAA answer
-and malformed names. A standalone guest does not run the system daemons.
+and malformed names. To exercise a DNS-SD client disconnect, append `closed-status-peer`.
+This test closes a request's status socket and expects the bridge to answer the next request
+on the same connection. A standalone guest can run this DNS-SD test beside a booted app.
+The UDP checks must run in the same guest boot as the DNS bridge.
 
 ## Host links (panel & audio)
 
