@@ -27,6 +27,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
         -o build/guest-shaders/metalheapresident.metallib
       extra="-framework Metal -Wl,-sectcreate,__DATA,__metallib,build/guest-shaders/metalheapresident.metallib" ;;
     tone) extra="-framework AVFAudio" ;;
+    micpcm) extra="-framework CoreAudio -framework CoreFoundation" ;;
     surfacetiles) extra="-framework IOSurface" ;;
     atxwrite) extra="-framework CoreGraphics -framework ImageIO -framework IOSurface" ;;
     metaltri|metalsurf|metalblur|metalfetch)

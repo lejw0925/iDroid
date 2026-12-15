@@ -347,6 +347,12 @@ The UDP checks must run in the same guest boot as the DNS bridge.
   `/dev/idroid-audio` (a synthetic device exposed by `ikernel`), which streams 16-bit stereo
   48 kHz PCM to connected clients only while audio is playing. Everything above the driver
   (sessions, routing, volume, mixing) is unmodified iOS.
+- **Microphone.** On an iPhone guest the same driver exposes a `DigitalMic` input when
+  Android has prepared both private FIFOs at boot. `audiomxd` requests capture through the
+  demand FIFO and reads stereo PCM16 at 48 kHz from the other. `MicLink` requires the
+  iDroid microphone setting, Android permission and a focused panel to capture. Run
+  `scripts/test-guest.sh micaccess micpcm` to check device access and feed synthetic PCM
+  through the driver's input callback with the physical microphone disabled.
 
 ## Repository layout
 
