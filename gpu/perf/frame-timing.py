@@ -62,7 +62,6 @@ def latency(path, window=None):
     longest_gap = 0
     longest_offset = None
     previous_end = None
-    first_observed = None
     discontinuities = []
     down, up = window if window is not None else (0, 1 << 62)
     # Each poll is written with a comment header by vivo-interaction.sh, then a
@@ -83,8 +82,6 @@ def latency(path, window=None):
                     times.add(present)
         if not times:
             continue
-        if first_observed is None:
-            first_observed = min(times)
         new_times = sorted(present for present in times
                            if previous_end is None or present > previous_end)
         if not new_times:
@@ -103,7 +100,7 @@ def latency(path, window=None):
         if not new_times:
             continue
         if first_present is None:
-            first_present = first_observed
+            first_present = new_times[0]
         origin = window[0] if window is not None else first_present
         for a, b in zip(new_times, new_times[1:]):
             gap = b - a

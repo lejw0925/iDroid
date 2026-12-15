@@ -176,6 +176,15 @@ class Touch(Report):
         self.assertIn("intervals ≥24 ms during touch", out)
         self.assertIn("no capture discontinuities", out)
 
+    def test_first_present_excludes_frames_before_touch_down(self):
+        recent = self.file("latency.txt", dump([
+            90_000_000, 108_000_000, 116_000_000, 124_000_000,
+        ]))
+        code, out, err = self.run_report(recent, touch_log=self.touch_log((100, 125)))
+        self.assertEqual(code, 0, err)
+        self.assertIn("first recorded present 8.0 ms after touch down", out)
+        self.assertIn("2 intervals", out)
+
     def test_discontinuity_outside_the_window_is_not_counted(self):
         recent = self.file("latency.txt", dump(frames(1, 30), frames(61, 60)))
         log = self.touch_log((700, 1000))  # lost stretch at 0.25-0.49 s is before touch down
