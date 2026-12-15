@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:45:36 +0800
+Subject: [PATCH] Count writable buffer synchronization by direction
+
+Publish the counters of each synchronization together, using the scan and timing data the copy path already collects. Keep the existing totals for the host diagnostics.
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+(cherry picked from commit ce8b6cce59f432c0a1834377ff16cb9232e6d21d)
+---
+ .../src/rt_platform/copied.rs                 | 26 ++++++++++++++++---
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index 2cf7a96b6b8be4bf00d947e04303ade353afd0eb..4bbf17c6d6e8b264ef07f35f00c901cb6b74b16f 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -275,6 +275,18 @@ pub const IN_BYTES_CODE: &str = "rt-copied-in-bytes";
+ /// pages ([`merging`]).
+ pub const BACK_BYTES_CODE: &str = "rt-copied-back-bytes";
+ 
++/// Writable bytes compared while copying CPU writes in or merging GPU writes back, respectively.
++const COMPARED_BY_DIRECTION: [&str; 2] = [
++    "rt-copied-writable-in-compared-bytes",
++    "rt-copied-writable-back-compared-bytes",
++];
++
++/// Time spent comparing and applying writable changes in each direction.
++const SYNC_NS_BY_DIRECTION: [&str; 2] = [
++    "rt-copied-writable-in-sync-ns",
++    "rt-copied-writable-back-sync-ns",
++];
++
+ /// The code whose count is the copies whose GPU writes a completion did not write back into their
+ /// pages, its command buffer made before a reset of the device that came before it ([`merging`];
+ /// the module's docs, "Not after a reset").
+@@ -418,6 +430,8 @@ static IN_BYTES: Counter = Counter::new(IN_BYTES_CODE);
+ static BACK_BYTES: Counter = Counter::new(BACK_BYTES_CODE);
+ static SYNC_NS: Counter = Counter::new(SYNC_NS_CODE);
+ static MERGE_NS: Counter = Counter::new(MERGE_NS_CODE);
++static COMPARED: [Counter; 2] = Counter::each(COMPARED_BY_DIRECTION);
++static DIRECTION_NS: [Counter; 2] = Counter::each(SYNC_NS_BY_DIRECTION);
+ static DECLARATIONS: Counter = Counter::new(DECLARATIONS_CODE);
+ static DECLARING_COMMITS: Counter = Counter::new(DECLARING_COMMITS_CODE);
+ 
+@@ -627,7 +641,11 @@ impl Tally {
+     }
+ 
+     /// Counts what was noted: at a commit (`commit`), one commit for each kind and why synced.
+-    fn count(&self, commit: bool) {
++    fn count(&self, commit: bool, merge_back: bool) {
++        let direction = usize::from(merge_back);
++        let (_, bytes, ns) = self.kinds[kind_at(Kind::Merges)];
++        COMPARED[direction].count_by(bytes);
++        DIRECTION_NS[direction].count_by(ns);
+         for (k, &(synced, bytes, ns)) in self.kinds.iter().enumerate() {
+             if !synced {
+                 continue;
+@@ -1280,7 +1298,7 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
+         let copied_in = u.copied.copy_in_use(chunks, writes);
+         tally.note(&u.copied, copied_in, (&clock, at));
+     }
+-    tally.count(commit);
++    tally.count(commit, false);
+     synced(&IN_BYTES, tally.written, &clock, began);
+ }
+ 
+@@ -1363,7 +1381,7 @@ pub(super) fn modified(copied: &Copied, offset: u64, bytes: Range<u64>) {
+     let mut tally = Tally::default();
+     let copied_in = copied.copy_in(named.chunks(&Ranges::EMPTY, copied.len));
+     tally.note(copied, copied_in, (&clock, began));
+-    tally.count(false);
++    tally.count(false, false);
+     synced(&IN_BYTES, tally.written, &clock, began);
+ }
+ 
+@@ -1526,7 +1544,7 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
+         };
+         tally.note(&u.copied, bytes, (&clock, at));
+     }
+-    tally.count(false);
++    tally.count(false, true);
+     let (merged, _, ns) = tally.kinds[kind_at(Kind::Merges)];
+     if merged {
+         MERGE_NS.count_by(ns);

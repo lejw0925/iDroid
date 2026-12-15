@@ -6,6 +6,19 @@
 #pragma once
 #include <stdint.h>
 
+#ifdef __APPLE__
+#include <netinet/tcp.h>
+
+#ifndef TCP_INFO
+#define TCP_INFO 11
+#define TCP_CLOSE 7
+#define TCP_LISTEN 10
+struct tcp_info {
+  uint8_t tcpi_state;
+};
+#endif
+#endif
+
 #define _SYS_UCONTEXT_H_ 1
 #define _STRUCT_UCONTEXT struct idroid_test_ucontext
 #define __ARM_MCONTEXT_H_ 1
@@ -19,6 +32,7 @@ typedef struct idroid_test_mcontext {
   uint64_t sp;
   uint64_t pc;
   uint64_t pstate;
+  uint8_t reserved[4096] __attribute__((aligned(16)));
 } mcontext_t;
 
 struct idroid_test_ucontext {

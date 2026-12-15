@@ -11,9 +11,10 @@ for src in tests/guest/*.c tests/guest/*.m; do
   name=$(basename "${src%.*}")
   extra=
   case "$name" in
+    motionattitude) extra="-framework UIKit -framework CoreMotion -framework CoreLocation" ;;
     surfaceport) extra="-framework CoreFoundation -framework IOSurface" ;;
     postersnapshot) extra="-framework UIKit -framework QuartzCore -framework CoreGraphics" ;;
-    metaldev|metalblurcheck|metalheap) extra="-framework Metal" ;;
+    metaldev|metalblurcheck|metalheap|metalpvrtc) extra="-framework Metal" ;;
     metalheapresident)
       # Its compute kernel's source is in the test, between markers; compiled here and carried in
       # the binary, as the other tests' shaders are.

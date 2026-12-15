@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:17:03 +0800
+Subject: [PATCH] Keep pending managed ranges represented by the copy bitmap
+
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/copied.rs | 9 +++------
+ 1 file changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index bea35114ee8022c77f7772f3b2f671a3d8527970..b85f79d47b298492843c00a55ca7067af26f3d54 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -1564,14 +1564,11 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
+     for u in copies.iter_mut() {
+         for pending in std::mem::take(&mut u.named) {
+             let ranges = pending.take();
+-            let Ranges::Known(list) = &ranges else {
+-                continue;
+-            };
+-            if list.is_empty() {
++            if ranges.is_empty() {
+                 continue;
+             }
+-            for run in list {
+-                u.reads.add_chunks(run.clone());
++            for run in ranges.runs() {
++                u.reads.add_chunks(run);
+             }
+             taken.push((pending, ranges));
+         }

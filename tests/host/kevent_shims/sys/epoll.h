@@ -11,6 +11,7 @@ struct epoll_event {
   union {
     int fd;
     void* ptr;
+    uint64_t u64;
   } data;
 } __attribute__((packed));
 
@@ -21,6 +22,7 @@ enum : uint32_t {
   EPOLLHUP = 0x010,
   EPOLLRDHUP = 0x2000,
   EPOLLONESHOT = 1u << 30,
+  EPOLLET = 1u << 31,
 };
 enum : int { EPOLL_CTL_ADD = 1, EPOLL_CTL_DEL = 2, EPOLL_CTL_MOD = 3, EPOLL_CLOEXEC = 0x80000 };
 

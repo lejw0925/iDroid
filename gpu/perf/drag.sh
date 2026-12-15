@@ -14,7 +14,8 @@
 # moved from its default position (coordinates normalized to the guest display).
 # IDROID_TARGET (scripts/device.sh) says whose system: the log read is that one's (app: the
 # app's files/ikernel.log, which has the swaps when files/ikernel.args says `--log` and
-# `frames`, as after boot-wait.sh).
+# `frames`, and the panel link is on TCP for scripts/panel.sh with `--panel-port 27042`
+# there, as after boot-wait.sh).
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../env.sh"
 mode=${1:-home}

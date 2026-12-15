@@ -71,6 +71,18 @@ Screenshots confirmed the App Library category grid before and after scrolling a
 
 The preceding pass trace was fully parsed: 227 sampled command buffers, 1,621 intervals (1,158 render and 463 compute), 522.089 ms of summed interval time, with no unknown durations, truncation, malformed intervals or recorded encoder interruptions. The two longest command buffers took 10.666 and 10.468 ms; their full-screen `Load` render intervals summed to 5.225 and 4.416 ms, plus 2.305 and 2.445 ms for the 150×320 downsample respectively. These samples identify expensive GPU work; a sampled command buffer is not a display frame, and its intervals include GPU stalls.
 
+## 2026-12-16 upstream merge through c5efe1f
+
+Updated the GPU pins to metal2vulkan `13d88d6` and reims-vgpu `35ae0d8`. Ported the Mali render-pass and sampler changes, copied-memory range tracking, and synchronization counters to the new patch series. The new reims-vgpu uses the compiled shaders’ unbound memory accesses to decide whether to synchronize escaped copies, including skipping them for blit-only work.
+
+The first merged APK failed to boot because `kevent::collect` counted each delivered event twice. The boot trace showed an empty event after the real event, then launchd exited on SIGSEGV. A single delivery now updates the event count and diagnostics before knote reclamation. The macOS host integration tests check one delivery each for user and Mach-port events and pass with the updated test shims.
+
+On the Vivo V2419A, APK `0.8-167-g41fd5ee-dirty` (678), SHA-256 `7e99173d8c599b6662dbcd16a19c765d6630f18f53af3d92570581445404ae22`, booted to the iOS Home Screen and opened Settings and App Library. The device APK matched the local hash. Triangle and compute readback, `replaceRegion` concurrency, and three framebuffer-fetch readbacks passed. Android’s crash buffer gained no entries during the checks. The Android app and GPU host kept their process IDs across Android Home and reentry.
+
+SurfaceFlinger traces from guest-panel gestures measured 70.8 FPS with a 33.3 ms P95 on the Home Screen, 83.3 FPS with a 25.0 ms P95 in Settings, and 52.2 FPS with a 33.3 ms P95 in App Library. These runs included pauses between gestures and used the panel link for input. Prior Android-input results used a different capture method. The initial Android-input runs did not show the expected interaction and were discarded. Screenshots, presentation traces, crash-log comparisons and readback logs are in `work/vivo/merge-c5efe1f/`.
+
+Both GPU patch series replayed and exported cleanly. The runtime’s host suite passed 316 tests, with two ignored. Its source-policy check flagged the patched Qualcomm and ARM driver checks and the SPIR-V dump environment variable.
+
 ## Device and firmware
 
 - Device V2419A, Vivo X200 Pro mini, Android 15, MT6991, Mali-G925-Immortalis MC12, vendor Vulkan r49p1.

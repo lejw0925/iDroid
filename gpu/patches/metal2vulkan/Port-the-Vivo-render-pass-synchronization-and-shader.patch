@@ -1,0 +1,3445 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:22:32 +0800
+Subject: [PATCH] Port the Vivo render pass synchronization and shader memory
+ fixes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Carry the first-draw LOAD/CLEAR restart, pipeline traces, threadgroup memory initialization, retained attachment colours and the PR 1835 vertex-to-fragment barrier series onto the December 15 runtime.
+
+Based on work from PRs 1832, 1833 and 1835 and the fork’s first-draw restart patch.
+
+Co-authored-by: 茗菡 <zheyzxm@gmail.com>
+Co-authored-by: Watcharapong Namsaeng <kongwatcharapongemail@gmail.com>
+Signed-off-by: lejw0925 <220691699+lejw0925@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/README.md         |  13 +-
+ crates/metal2vulkan-runtime/src/arrays.rs     |   2 +-
+ crates/metal2vulkan-runtime/src/command.rs    |  80 +++-
+ crates/metal2vulkan-runtime/src/encoder.rs    |  23 +
+ crates/metal2vulkan-runtime/src/lib.rs        |   1 +
+ crates/metal2vulkan-runtime/src/pass.rs       |   4 +-
+ crates/metal2vulkan-runtime/src/pass_trace.rs |  11 +
+ crates/metal2vulkan-runtime/src/record.rs     |  56 ++-
+ crates/metal2vulkan-runtime/src/render.rs     |  44 +-
+ .../src/render_encoder.rs                     | 261 ++++++++---
+ .../metal2vulkan-runtime/src/render_pass.rs   |  20 +-
+ crates/metal2vulkan-runtime/src/tests/draw.rs |  18 +-
+ .../metal2vulkan-runtime/src/tests/fetch.rs   | 178 +++++++-
+ .../src/tests/held_loop_reads.rs              |  12 +-
+ .../src/tests/indirect.rs                     |   2 +
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   6 +
+ .../metal2vulkan-runtime/src/tests/layouts.rs |   3 +-
+ crates/metal2vulkan-runtime/src/tests/mod.rs  |   3 +
+ crates/metal2vulkan-runtime/src/tests/pass.rs |  15 +-
+ .../src/tests/render_pass.rs                  |  28 ++
+ .../src/tests/render_restart.rs               | 185 ++++++++
+ .../metal2vulkan-runtime/src/tests/resolve.rs |   7 +
+ .../src/tests/vertex_waits.rs                 | 421 ++++++++++++++++++
+ crates/metal2vulkan-runtime/src/texture.rs    |  62 ++-
+ crates/metal2vulkan-runtime/src/unseen.rs     | 205 +++++++++
+ crates/metal2vulkan/src/cache/codec.rs        |   2 +-
+ crates/metal2vulkan/src/cache/mod.rs          |   4 +-
+ crates/metal2vulkan/src/error/mod.rs          |   4 +-
+ crates/metal2vulkan/src/lower/access/local.rs | 135 +++++-
+ crates/metal2vulkan/src/lower/emit.rs         |   2 +
+ .../metal2vulkan/src/lower/fragment/input.rs  |  11 +
+ crates/metal2vulkan/src/lower/stage_io/mod.rs |  10 +
+ .../metal2vulkan/src/lower/stage_io/plan.rs   |  95 ++--
+ crates/metal2vulkan/src/pipeline/api_tests.rs |   1 +
+ crates/metal2vulkan/src/pipeline/artifact.rs  |   3 +-
+ .../metal2vulkan/src/pipeline/color_writes.rs |  24 +
+ crates/metal2vulkan/src/pipeline/compile.rs   |  15 +
+ .../metal2vulkan/src/pipeline/compile/key.rs  |   4 +
+ .../src/pipeline/compile/tests.rs             |   1 +
+ .../src/pipeline/link/graphics.rs             |  11 +
+ .../metal2vulkan/src/pipeline/lower_inputs.rs |  13 +
+ crates/metal2vulkan/src/pipeline/stage_io.rs  |   6 +
+ .../metal2vulkan/src/tests/engine_fragment.rs | 119 +++++
+ crates/metal2vulkan/src/tests/engine_inert.rs |  17 +-
+ .../src/tests/engine_opencl_mode.rs           |  13 +-
+ .../src/tests/engine_threadgroup_floats.rs    |   6 +-
+ .../src/tests/engine_zeroed_threadgroup.rs    |  28 +-
+ docs/API.md                                   |  11 +-
+ 48 files changed, 1996 insertions(+), 199 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/render_restart.rs
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/vertex_waits.rs
+ create mode 100644 crates/metal2vulkan-runtime/src/unseen.rs
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 15bf362c36957da98c1623388df5dac08a299c6f..b1a97fc4896070164ca70bc2097c9c93dc48e3f8 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -2400,7 +2400,7 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+ - The image's usage is the descriptor's plus transfer source and destination, and, for a colour
+   render target, sampled, with the feedback usage where it has
+   the attachment feedback loop (Render encoders). Its home layout is general where it has a storage
+-  element, shader-read-only where shaders only read it, and the attachment layout where only render
++  element and for colour targets that a pass takes as its own input, shader-read-only where shaders only read it, and the attachment layout where only render
+   passes use it; on a device with unified image layouts (Floor: Image layouts) it is general
+   whatever its usage, except an alpha plane that is at home in the feedback layout on a device
+   with the attachment feedback loop (Render encoders).
+@@ -6849,6 +6849,14 @@ cache is answered compile-required on both.
+   before the command buffer's end, the end's barrier is it. A command buffer of one pass whose
+   attachments render at home has one barrier, its end's, one pass in `Metrics::passes`, and
+   copies nothing.
++- Where the commands since the last barrier that reached every command wrote textures alone, each
++  of memory of its own, a pass that moves no attachment has a first barrier that reaches its
++  fragments and attachments alone, and a dispatch after such a pass one that reaches the dispatches
++  alone, so a tiled GPU runs the pass's vertex work while the fragments before it run, as Metal
++  orders two passes by the textures they share. A draw whose vertex stages may read a texture
++  written so (one bound at their slots, or any through a handle or in an indirect command buffer's
++  commands), or may write, has one barrier before it that reaches every command, counted in
++  `Metrics::other_barriers`; where the pass drew before it, the rendering ends for it.
+ - Refused, as Metal's validation stops them: an attachment's texture made without `RenderTarget`
+   usage (`Refusal::AttachmentUsage`), a level or slice past its texture's
+   (`Refusal::AttachmentPlace`), a color attachment of a block-compressed, depth or stencil format, a
+@@ -7001,7 +7009,8 @@ cache is answered compile-required on both.
+   over a buffer is read through the loop where its linear image took the feedback usage, else
+   through a copy (Memory blocks and buffers); its home is general. Any other image's home is
+   general where it has a storage view (made for shader writes, or of an
+-  unknown usage, where the device stores its format), shader-read-only where shaders read it,
++  unknown usage, where the device stores its format) or where a pass takes it as its own input,
++  shader-read-only where shaders read it,
+   else the attachment layout, and its image takes the sampled and feedback usages where the
+   device's image format query offers them beside the rest, the storage usage included, at the
+   texture's sample count; where it refuses them, or offers fewer sample counts with them (the
+diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
+index 249fddef73a832d80581829e10f49e97e677b64e..35bf66e914fe5fde00a22e2b600d3854b6d4c436 100644
+--- a/crates/metal2vulkan-runtime/src/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/arrays.rs
+@@ -1105,7 +1105,7 @@ impl Arrays {
+     ///
+     /// # Safety
+     ///
+-    /// The set was made with the second elements, and `view` is live and of the device, of an
++    /// The set was made with the second elements, and the view is live and of the device, of an
+     /// image in that layout whenever work uses it, until the texture's elements are vacated.
+     pub(crate) unsafe fn place_shadow(
+         &self,
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index cfd58810a61e48c88768afafede1f6b3f0123793..de47d6d455872fdca7cb35e691c0af699df5c7ec 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -25,6 +25,7 @@ use crate::ring::{Placed, Reserved, Writes};
+ use crate::sampler::SamplerState;
+ use crate::texture::{Attachment, Image, OverCopy, Texture, TextureInner, TextureObject};
+ use crate::times::{self, Pair, Times};
++use crate::unseen::Unseen;
+ use crate::visibility::{Queries, Query};
+ use ash::vk;
+ use std::ops::Range;
+@@ -332,8 +333,11 @@ pub(crate) struct Building {
+     owed: Option<Owed>,
+     /// The barrier owed orders a render pass ([`Building::owe_pass`]) before what follows it: it
+     /// reaches every later command ([`Reach::Commands`]), whatever the command that pays it
+-    /// names.
++    /// names, but where textures alone were written ([`Unseen::after_pass`]).
+     owed_all: bool,
++    /// What the segment's commands wrote since the last barrier that reached every command
++    /// (`crate::unseen`).
++    pub(crate) unseen: Unseen,
+     /// A dispatch wrote since the last barrier that reached indirect argument reads: a barrier
+     /// between dispatches leaves them out unless the dispatch after it is indirect, so an
+     /// indirect dispatch after such a write needs one that reaches them.
+@@ -697,6 +701,7 @@ impl CommandBuffer {
+                         stamps: None,
+                         owed: None,
+                         owed_all: false,
++                        unseen: Unseen::default(),
+                         args_unordered: false,
+                         bound: None,
+                         views: crate::bound::Held::default(),
+@@ -1366,6 +1371,14 @@ impl CommandBuffer {
+         })
+     }
+ 
++    /// For the device tests: whether it wrote anything but textures since the last barrier that
++    /// reached every command, so a render pass's first barrier reaches its vertex stages
++    /// (`crate::unseen`).
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    pub(crate) fn wrote_memory_for_test(&self) -> Result<bool, Error> {
++        self.building(|building| Ok(!building.unseen.textures_alone()))
++    }
++
+     /// For the device tests: whether it holds Shared memory's coherence state as it records
+     /// (`crate::coherence`), which only a device whose Shared type is not host-coherent builds.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -1651,6 +1664,7 @@ impl Building {
+                 // Its end barrier pays what is owed and starts the hazard sets again.
+                 self.owed = None;
+                 self.owed_all = false;
++                self.unseen.seen();
+                 self.args_unordered = false;
+                 if let Some(recorder) = &mut self.gpu.recorder {
+                     recorder.hazards.clear();
+@@ -1802,11 +1816,39 @@ impl Building {
+         let command = self.current()?;
+         self.owed = None;
+         self.owed_all = false;
++        self.unseen.seen();
+         self.args_unordered = false;
+         self.hazards().clear();
+         Ok(command)
+     }
+ 
++    /// The current segment's command buffer for a render pass, and what the barrier the caller
++    /// records first reaches, which pays what is owed: every later command, as
++    /// [`ordered_command`](Self::ordered_command)'s, or, where `narrow` and textures alone were
++    /// written since the last that did, the pass's fragments ([`Unseen::pass`]), whose vertex
++    /// stages the caller orders where they read one.
++    ///
++    /// Err: [`Error::Vulkan`] where the command buffer cannot record.
++    pub(crate) fn pass_command(
++        &mut self,
++        narrow: bool,
++    ) -> Result<(vk::CommandBuffer, Reach), Error> {
++        let command = self.current()?;
++        match self.unseen.pass(self.owed) {
++            reach @ Reach::Fragments if narrow => {
++                // Every earlier command is before the pass's fragments, and what pays what a pass
++                // owes orders every one before the dispatches after it. No dispatch wrote an
++                // indirect argument, which is memory.
++                self.owed = None;
++                self.owed_all = false;
++                self.hazards().clear();
++                self.unseen.narrowed();
++                Ok((command, reach))
++            }
++            _ => Ok((self.ordered_command()?, Reach::Commands)),
++        }
++    }
++
+     /// Makes the current segment the next command's, a new one where the last signals, and
+     /// begins its command buffer where it has none, what is owed left owed: called before a
+     /// command marks what it does in its segment ([`managed_reach`], [`wrote_managed`],
+@@ -1840,11 +1882,14 @@ impl Building {
+     /// caller starts the hazard sets again where it has not.
+     pub(crate) fn barrier(&mut self, command: vk::CommandBuffer, reach: Reach, cause: Metric) {
+         // One owed after a render pass or a release reaches every later command, whatever the
+-        // caller names.
++        // caller names, or where the pass wrote textures alone, as many as the caller names.
+         let reach = match self.owed.is_some() && self.owed_all {
+-            true => Reach::Commands,
++            true => self.unseen.after_pass(reach),
+             false => reach,
+         };
++        if reach.reaches_all() {
++            self.unseen.seen();
++        }
+         record::barrier(&self.device.core().device, command, reach);
+         self.tally.count(cause);
+         self.owed = None;
+@@ -1895,12 +1940,21 @@ impl Building {
+         &mut self,
+         uses: impl Iterator<Item = (Option<&'a Arc<Placement>>, Access)>,
+     ) -> Result<(), Error> {
++        let moves = self.pass_places(uses)?;
++        self.record_moves(&moves)
++    }
++
++    /// As [`places`](Self::places), but the moves are the caller's to record before its command: a
++    /// render pass's of what it renders into, which go in its first barrier.
++    pub(crate) fn pass_places<'a>(
++        &mut self,
++        uses: impl Iterator<Item = (Option<&'a Arc<Placement>>, Access)>,
++    ) -> Result<Vec<vk::ImageMemoryBarrier2<'static>>, Error> {
+         let uses = crate::alias::uses(uses);
+-        if uses.is_empty() {
+-            return Ok(());
++        match uses.is_empty() {
++            true => Ok(Vec::new()),
++            false => self.aliases(&uses, false),
+         }
+-        let moves = self.aliases(&uses, false)?;
+-        self.record_moves(&moves)
+     }
+ 
+     /// Records `moves` ([`aliases`](Self::aliases)) before the next command, outside a rendering.
+@@ -1987,12 +2041,22 @@ impl Building {
+     /// A render pass ended with no attachment to move home: the barrier that orders it before
+     /// later commands is owed, recorded first by the segment's next command, reaching every later
+     /// command, or paid by the segment's end barrier where none follows. A command buffer that
+-    /// ends with a pass records one barrier after it, its end's.
++    /// ends with a pass records one barrier after it, its end's. The caller keeps what the pass
++    /// wrote in [`unseen`](Self::unseen).
+     pub(crate) fn owe_pass(&mut self) {
+         self.owe(Owed::PassEnd);
+         self.owed_all = true;
+     }
+ 
++    /// A copy or a draw of the runtime's own at a render pass's end, after the barrier that moved
++    /// the pass's attachments home, wrote memory: that barrier reached none of it, so it is kept
++    /// in [`unseen`](Self::unseen) anew, and the barrier that orders it before later commands is
++    /// owed as the pass's is ([`owe_pass`](Self::owe_pass)).
++    pub(crate) fn owe_pass_copy(&mut self) {
++        self.unseen.memory();
++        self.owe_pass();
++    }
++
+     /// Whether the next command opens a command buffer of the segments: the last segment has
+     /// none begun, or a signal ends it first. Every command before it is then in a command buffer
+     /// that ended on the queue, whose end barrier orders it before every later command
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index a8891a026a429b675477458ae07b21fd89657498..105b8b989abef94bf028094f1c26a7edf2da5949 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -2729,10 +2729,33 @@ impl Building {
+         }
+         if wrote {
+             self.wrote();
++            self.unseen_dispatch(interface, accesses);
+         }
+         wrote
+     }
+ 
++    /// Keeps what a dispatch of a kernel of `interface` writes for the next render pass's first
++    /// barrier (`crate::unseen`): the textures at its slots by name, and anything else, a resource
++    /// declared beside them or one reached through an address among it, as memory.
++    fn unseen_dispatch(&mut self, interface: &Interface, accesses: &Accesses<'_>) {
++        let memory = interface.writes_unbound
++            || (interface.buffers.iter()).any(|(_, access)| access.writes())
++            || (accesses.declared.iter()).any(|(_, access, ..)| access.writes());
++        if memory {
++            self.unseen.memory();
++            return;
++        }
++        for &(slot, _) in interface.textures.iter().filter(|(_, a)| a.writes()) {
++            let Some(Some(texture)) = accesses.textures.get(slot as usize) else {
++                continue;
++            };
++            match texture.bytes_alone() {
++                Some(placed) => self.unseen.texture(texture.hazard_id(), placed),
++                None => self.unseen.memory(),
++            }
++        }
++    }
++
+     /// Binds `pipeline` where it is not bound, and set 2 where `planes` (its layout's, the
+     /// second-plane array) and the command buffer has not, writes the parameters' ring block and
+     /// its address, pushes the window, and records the dispatch, on `core`, the recording's
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index a1918655d7c01a7b76611aafce7d6e4621eebe7e..6387ecb51d030486e121eab9125f45b3ce6fc4b0 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -79,6 +79,7 @@ mod surface;
+ mod tests;
+ mod texture;
+ mod times;
++mod unseen;
+ mod visibility;
+ 
+ pub use arrays::{IndexClass, IndexGrant, ResourceId};
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 243b2a44dfeba35e909caa4a251bdee8e622f17a..e9c10d00269ed89d38161ffb19a09e97672de083 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1147,8 +1147,8 @@ impl Pass {
+             .chain(resolves.filter(|r| r.moves()).map(|r| &r.texture))
+     }
+ 
+-    /// Records `vkCmdBeginRendering` of the pass into `command`; `resumed`, again after the
+-    /// encoder ended it early, loading what it stored.
++    /// Records `vkCmdBeginRendering` of the pass into `command`; `resumed`, after a draw of the
++    /// pass and an encoder that ended the rendering early, loading what the draw stored.
+     ///
+     /// # Safety
+     ///
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index 1c46ca3b25a1af7f3a2da5fe27b163d00d5fe13f..910c464a711a57405a1ba89298b62e1365d29185 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -140,6 +140,17 @@ impl Trace {
+         }
+     }
+ 
++    /// The graphics pipeline a draw of the open pass binds, by its handle (`^handle`).
++    pub(crate) fn pipeline(&mut self, handle: u64) {
++        if self.open {
++            let label = &mut self.spans.last_mut().unwrap().label;
++            let tag = format!("^{handle:x}");
++            if !label.ends_with(&tag) {
++                label.push_str(&tag);
++            }
++        }
++    }
++
+     pub(crate) fn interrupt(&mut self) {
+         if self.open {
+             self.spans.last_mut().unwrap().interrupts += 1;
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+index ec0bd12c83c57f83a2ed27829aa5219445164894..305f7e1f1a5d843504e38344e0e4f318b89bd131 100644
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -170,8 +170,20 @@ pub(crate) enum Reach {
+     /// passes, order themselves against every command before and after them with barriers of
+     /// their own, a pass's after it owed where it moves no attachment and recorded as
+     /// [`Reach::Commands`] whatever reach pays it (`Building::owe_pass`), so it orders the
+-    /// segment's commands as [`Reach::Commands`] would.
++    /// segment's commands as [`Reach::Commands`] would; or, where textures alone were written, as
++    /// [`Reach::Compute`] or [`Reach::Fragments`], after which those that reach a stage it leaves
++    /// out record one that reaches it.
+     Dispatches { indirect: bool },
++    /// The dispatches after it after every command before it, seeing the writes of each, their
++    /// indirect argument reads too where `indirect`: a dispatch's after a render pass, where
++    /// textures alone were written since the last barrier that reached every command
++    /// (`crate::unseen`). Later commands of another kind record a barrier of their own.
++    Compute { indirect: bool },
++    /// The fragment shaders and the attachments of the render passes after it after every command
++    /// before it, seeing the writes of each: a render pass's first, where textures alone were
++    /// written since the last barrier that reached every command (`crate::unseen`). The pass's
++    /// vertex stages do not wait for it.
++    Fragments,
+     /// Every later command, in this submission and every later one on the queue.
+     Commands,
+     /// Every later command, and the host once it has waited for the work.
+@@ -182,10 +194,16 @@ impl Reach {
+     /// Whether the barrier orders indirect argument reads after the writes before it.
+     pub(crate) fn reaches_indirect(self) -> bool {
+         match self {
+-            Reach::Dispatches { indirect } => indirect,
++            Reach::Dispatches { indirect } | Reach::Compute { indirect } => indirect,
++            Reach::Fragments => false,
+             Reach::Commands | Reach::Host => true,
+         }
+     }
++
++    /// Whether the barrier reaches every later command.
++    pub(crate) fn reaches_all(self) -> bool {
++        matches!(self, Reach::Commands | Reach::Host)
++    }
+ }
+ 
+ /// Records one global memory barrier: the writes earlier in submission order are made visible
+@@ -217,6 +235,40 @@ pub(crate) fn memory_barrier(reach: Reach) -> vk::MemoryBarrier2<'static> {
+                 | vk::AccessFlags2::SHADER_WRITE
+                 | vk::AccessFlags2::INDIRECT_COMMAND_READ,
+         ),
++        Reach::Compute { indirect } => {
++            let (stages, accesses) = (
++                vk::PipelineStageFlags2::COMPUTE_SHADER,
++                vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE,
++            );
++            let (stages, accesses) = match indirect {
++                false => (stages, accesses),
++                true => (
++                    stages | vk::PipelineStageFlags2::DRAW_INDIRECT,
++                    accesses | vk::AccessFlags2::INDIRECT_COMMAND_READ,
++                ),
++            };
++            (
++                vk::PipelineStageFlags2::ALL_COMMANDS,
++                vk::AccessFlags2::MEMORY_WRITE,
++                stages,
++                accesses,
++            )
++        }
++        Reach::Fragments => (
++            vk::PipelineStageFlags2::ALL_COMMANDS,
++            vk::AccessFlags2::MEMORY_WRITE,
++            vk::PipelineStageFlags2::FRAGMENT_SHADER
++                | vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS
++                | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS
++                | vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
++            vk::AccessFlags2::SHADER_READ
++                | vk::AccessFlags2::SHADER_WRITE
++                | vk::AccessFlags2::INPUT_ATTACHMENT_READ
++                | vk::AccessFlags2::COLOR_ATTACHMENT_READ
++                | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE
++                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
++                | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
++        ),
+         Reach::Commands => (
+             vk::PipelineStageFlags2::ALL_COMMANDS,
+             vk::AccessFlags2::MEMORY_WRITE,
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 8b393dda5b01b1c2947543d3e462dc2b33ff300b..828b84021493659e68f0057c317061162c08d01b 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -127,8 +127,8 @@ use metal2vulkan::metal::{
+     BindingAccess, PrimitiveTopologyClass, TessellationControlPointIndexType, TextureUsage,
+ };
+ use metal2vulkan::pipeline::{
+-    specialize, Axis, BufferKind, CombinedSampler, MeshPipelineDescriptor, NumberedSampler,
+-    PrecisionNote, PushField, PushLoc, RenderPipeline, RenderPipelineDescriptor,
++    specialize, Axis, BufferKind, CombinedSampler, DescriptorSetLayout, MeshPipelineDescriptor,
++    NumberedSampler, PrecisionNote, PushField, PushLoc, RenderPipeline, RenderPipelineDescriptor,
+     RenderPipelineKeys, RuntimeFact, SamplerRef, SlotClass, SlotInterface, SlotRef, SpecKey, Stage,
+     StageEntries, StageSource, VertexStride,
+ };
+@@ -418,6 +418,13 @@ pub(crate) struct Draws {
+     /// (`VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE`), and each draw binds its vertex buffers
+     /// with their strides (`vkCmdBindVertexBuffers2`).
+     pub(crate) strides: bool,
++    /// Whether a stage before the fragments may read a texture, through a slot or a handle: it
++    /// uses a descriptor of an image or a texel buffer. Where none does, no draw of the content
++    /// waits for a texture before its vertices run (`crate::unseen`).
++    pub(crate) vertex_textures: bool,
++    /// Whether a stage before the fragments may write memory or a texture: one does at a slot of
++    /// its own, or a function does through something else.
++    pub(crate) vertex_writes: bool,
+     /// Whether a function reads through an address that is not one of its slots.
+     pub(crate) reads_unbound: bool,
+     /// Whether a function may read, sample or gather a `float` colour texture through a handle
+@@ -1957,6 +1964,9 @@ fn draws(
+     planes_fetched.dedup();
+     let offsets = (blocks == [None; TABLES])
+         .then(|| Box::new(OffsetLayout::new(&fields, &bindings, &buffers)));
++    let vertex_writes = translated.writes_unbound_resources
++        || (buffers.iter().chain(&textures))
++            .any(|&(table, _, access)| table != FRAGMENT && access.writes());
+     let draws = Draws {
+         buffers,
+         textures,
+@@ -1974,6 +1984,8 @@ fn draws(
+         levels,
+         bindings,
+         strides,
++        vertex_textures: vertex_textures(&pipeline.layout.sets),
++        vertex_writes,
+         reads_unbound: translated.reads_unbound_resources,
+         handle_float_images: translated.handle_float_images,
+         planes: reads_second_planes(&pipeline.layout.sets),
+@@ -2021,6 +2033,21 @@ fn per_bind(pipeline: &RenderPipeline, binding: u32) -> BindingStride {
+     BindingStride::PerBind { alignment, end }
+ }
+ 
++/// Whether a stage of a pipeline of `sets` before the fragments uses a descriptor of an image or
++/// a texel buffer, the only way of the translator's to a texel ([`Draws::vertex_textures`]). A
++/// tessellation pipeline's control stage, which the layout does not see, reads buffers alone.
++fn vertex_textures(sets: &[DescriptorSetLayout]) -> bool {
++    let buffers = [
++        metal2vulkan::vk::DescriptorType::SAMPLER,
++        metal2vulkan::vk::DescriptorType::UNIFORM_BUFFER,
++        metal2vulkan::vk::DescriptorType::STORAGE_BUFFER,
++    ];
++    (sets.iter().flat_map(|set| &set.bindings)).any(|binding| {
++        let fragment = metal2vulkan::vk::ShaderStageFlags::FRAGMENT;
++        binding.stages.as_raw() & !fragment.as_raw() != 0 && !buffers.contains(&binding.ty)
++    })
++}
++
+ /// What the descriptor asks that the runtime does not build. Its tessellation state is not
+ /// among them: Metal reads it only for a post-tessellation vertex function, and ignores it for any
+ /// other, as the translator does; the translation states such a function (`unbuilt`).
+@@ -3578,6 +3605,14 @@ impl RenderCompiled {
+         if made.is_err() {
+             eprintln!("metal2vulkan: pipeline not made: {}", described());
+         }
++        if let (true, Ok(p)) = (kept, &made) {
++            use ash::vk::Handle as _;
++            eprintln!(
++                "metal2vulkan: pipeline object {:x}: {}",
++                p.as_raw(),
++                described()
++            );
++        }
+         made
+     }
+ }
+@@ -3641,7 +3676,10 @@ fn stage_module(
+     if let Some(dir) = std::env::var_os("M2V_DUMP_SPIRV") {
+         use ash::vk::Handle as _;
+         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+-        let name = format!("{:x}.spv", module.as_raw());
++        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        let name = format!("{seq:06}-{:x}.spv", module.as_raw());
++        eprintln!("metal2vulkan: module {:x} file {name}", module.as_raw());
+         let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
+     }
+     Ok(Module {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index efd2b98b6718e8f68ea3d1aca6b94d4dddd0bd43..99ed7f2e7ae1f0705ef8cfc60e22a31f266809bb 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -18,7 +18,8 @@
+ //! command, makes their writes visible to it, and moves each attachment whose home is
+ //! shader-read-only to the attachment layout; an attachment whose home is general or the
+ //! attachment layout renders in it. It pays the barrier an earlier encoder owed, and the hazard
+-//! sets start again. A pass that opens its segment's command buffer with no attachment to move
++//! sets start again. Where no image moves and earlier commands wrote only textures, the barrier
++//! leaves vertex work free until a draw needs one of those writes (`crate::unseen`). A pass that opens its segment's command buffer with no attachment to move
+ //! records none: every earlier command is in a command buffer whose end barrier orders it before
+ //! every later command (`record::end`). Its second, after `vkCmdEndRendering`, moves those
+ //! attachments home and makes the pass's writes visible to every later command. Where none moves,
+@@ -39,7 +40,7 @@
+ //! A draw may read an attachment of its own pass through a texture, as Metal reads a render target,
+ //! on every device: through the attachment feedback loop where the device has it, else through a
+ //! copy. Its image is a colour render target not in place over a
+-//! buffer, whose home is general where it has a storage view, shader-read-only where shaders read
++//! buffer, whose home is general where it has a storage view or is its pass's own input, shader-read-only where shaders read
+ //! it, else the attachment layout, and general whatever its usage under unified image layouts. An
+ //! attachment renders at home general or attachment, and a move to the feedback layout and back is
+ //! from and to its home.
+@@ -127,7 +128,7 @@
+ //! are the device's ([`PrecisionNote::DeviceDepthBias`]); a state that tests or writes depth
+ //! carries [`PrecisionNote::DepthDenormals`].
+ 
+-use crate::alias;
++use crate::alias::{self, Placement};
+ use crate::buffer::{Buffer, BufferInner, BufferObject};
+ use crate::command::{Building, CommandBuffer, Unbound};
+ use crate::counters::{home_moves, Gauge, Metric};
+@@ -415,7 +416,7 @@ impl Facts {
+                 Some(Bound::Buffer { buffer, offset, .. }) => vertex_range(index, buffer, *offset)?,
+                 Some(Bound::Bytes(placed, ..)) => (placed.buffer, placed.offset),
+                 Some(Bound::Empty) | None => {
+-                    return Err(Error::Refused(Refusal::NoBufferAtIndex { index }))
++                    return Err(Error::Refused(Refusal::NoBufferAtIndex { index }));
+                 }
+             };
+             let stride = match stride {
+@@ -1051,6 +1052,10 @@ pub struct RenderCommandEncoder {
+     drew: bool,
+     /// A draw of the pass recorded: what the pass cleared may hold more than its clear colour.
+     pass_drew: bool,
++    /// Whether the last [`interrupt`](Self::interrupt) restarted the rendering by loading every
++    /// attachment; `None` before one. The tests read it.
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    restart_loaded_everything: Option<bool>,
+     /// The pass's rendering began ([`rendering`](Self::rendering)): at the encoder's first command
+     /// that records into it, or at its end where it owes one; until then nothing ends it.
+     begun: bool,
+@@ -1204,6 +1209,8 @@ impl CommandBuffer {
+                     pass_drew: false,
+                     begun,
+                     took_back: false,
++                    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++                    restart_loaded_everything: None,
+                     owed: false,
+                     moved: Vec::new(),
+                     shadowed: Vec::new(),
+@@ -1395,12 +1402,17 @@ fn begin(
+         unsafe { building.lend_buffer(buffer) }
+     });
+     // Heap textures it renders into that an alias's write left stale move from undefined first
+-    // (`crate::alias`).
++    // (`crate::alias`): in the pass's first barrier, or, where that one moves attachments out of
++    // the layout these come home to, in one before it.
++    let mut unaliased = Vec::new();
+     if building.aliased() {
+         let places = (pass.targets().map(|t| &t.texture))
+             .chain(resolves().map(|r| &r.texture))
+             .map(|texture| (TextureObject::object(texture).placement(), Access::Write));
+-        building.places(places)?;
++        unaliased = building.pass_places(places)?;
++        if pass.targets().any(|t| t.moves()) || resolves().any(|r| r.moves()) {
++            building.record_moves(&std::mem::take(&mut unaliased))?;
++        }
+     }
+     // Of the copies in the begin records, those into an image its load writes whole, counted
+     // (`Metrics::over_copies_before_clears`): none, `Reached::Whole` taking none.
+@@ -1413,41 +1425,6 @@ fn begin(
+     };
+     building.overs_before_pass(overs_before(), whole)?;
+     let opens = building.opens_command_buffer();
+-    let command = building.ordered_command()?;
+-    // Set 2, which the load reads, bound before anything is marked or moved: nothing after fails.
+-    if planes_in {
+-        // SAFETY: `command` is the current segment's, recording outside any rendering.
+-        unsafe { building.bind_planes(core, command, vk::PipelineBindPoint::GRAPHICS) }?;
+-    }
+-    // The attachments and resolve textures the pass writes, marked after `ordered_command`, which
+-    // may have split the recording at a signal: the marks are the pass's own segment's
+-    // (`crate::over::ManagedOvers`). YCbCr planes are marked in `end()` after the store draws.
+-    for texture in (pass
+-        .targets()
+-        .filter(|t| t.ycbcr.is_none())
+-        .map(|t| &t.texture))
+-    .chain(resolves().map(|r| &r.texture))
+-    {
+-        building.wrote_texture_managed(texture);
+-    }
+-    // Marked after `ordered_command`, as a blit's copy marks them, in one walk of the attachments,
+-    // resolve textures and chroma planes: each in Shared memory is the pass's to write
+-    // (`crate::coherence`), and the host reads one in place over a Shared buffer in the buffer.
+-    // One in no Shared memory takes nothing.
+-    let mut host_reads = false;
+-    for texture in (pass.targets().map(|t| &t.texture))
+-        .chain(resolves().map(|r| &r.texture))
+-        .chain(ycbcr_chromas())
+-    {
+-        host_reads |= texture.host_reads();
+-        building.wrote_shared_texture(texture);
+-    }
+-    if host_reads {
+-        building.wrote_host();
+-    }
+-    building.overs_after(overs_after(), false);
+-    building.count(Metric::Passes);
+-    let earlier = [memory_barrier(Reach::Commands)];
+     let full_area = pass.render_area.offset == vk::Offset2D { x: 0, y: 0 }
+         && [
+             pass.render_area.extent.width,
+@@ -1488,6 +1465,53 @@ fn begin(
+         };
+         s.barrier(vk::ImageLayout::UNDEFINED, to)
+     }));
++    // Its first barrier may reach its fragments alone (`crate::unseen`), but where it moves an
++    // image or a load of its own draws before them, or where it counts visibility results: a draw
++    // whose vertex stages read what such a barrier left out ends the rendering, which no query
++    // crosses.
++    let narrow = away.is_empty() && !planes_in && visibility.is_none();
++    let (command, reach) = building.pass_command(narrow)?;
++    // Bind set 2 before state marks and layout moves so nothing after this point can fail.
++    if planes_in {
++        // SAFETY: `command` is the current segment's, recording.
++        unsafe { building.bind_planes(core, command, vk::PipelineBindPoint::GRAPHICS) }?;
++    }
++    // The attachments and resolve textures the pass writes, marked after `pass_command`, which
++    // may have split the recording at a signal: the marks are the pass's own segment's
++    // (`crate::over::ManagedOvers`). YCbCr planes are marked in `end()` after `StoreRgb84442p`.
++    for texture in (pass
++        .targets()
++        .filter(|t| t.ycbcr.is_none())
++        .map(|t| &t.texture))
++    .chain(resolves().map(|r| &r.texture))
++    {
++        building.wrote_texture_managed(texture);
++    }
++    // Marked after `pass_command`, as a blit's copy marks it: the host reads a texture over a
++    // Shared buffer's bytes in the buffer.
++    let mut host_reads = false;
++    for texture in (pass.targets().map(|t| &t.texture))
++        .chain(resolves().map(|r| &r.texture))
++        .chain(ycbcr_chromas())
++    {
++        host_reads |= texture.host_reads();
++        building.wrote_shared_texture(texture);
++    }
++    if host_reads {
++        building.wrote_host();
++    }
++    building.overs_after(overs_after(), false);
++    building.count(Metric::Passes);
++    let earlier = [memory_barrier(reach)];
++    // What the pass renders into is its attachments' alone in it, so these reach no more of it
++    // than the rest of the barrier does.
++    for _ in &unaliased {
++        building.count(Metric::HeapMoves);
++    }
++    away.extend(unaliased.into_iter().map(|m| {
++        m.dst_stage_mask(earlier[0].dst_stage_mask)
++            .dst_access_mask(earlier[0].dst_access_mask)
++    }));
+     let device = &core.device;
+     // A pass that opens its command buffer and moves no attachment needs no first barrier: each
+     // earlier command buffer on the queue ended with one that orders it before every later
+@@ -1495,7 +1519,8 @@ fn begin(
+     if !(opens && away.is_empty()) {
+         // SAFETY: the command buffer records outside any render pass and keeps each attachment's
+         // texture until it retires; each attachment is in its home layout between commands,
+-        // which the barrier moves to the layout the pass names.
++        // which the barrier moves to the layout the pass names, or leaves it in as it moves the
++        // image from undefined.
+         unsafe {
+             device.cmd_pipeline_barrier2(
+                 command,
+@@ -2806,7 +2831,7 @@ impl RenderCommandEncoder {
+             _ => {
+                 return Err(Error::Unsupported(Gap::Draw {
+                     kind: DrawKind::FillMode,
+-                }))
++                }));
+             }
+         };
+         Ok(())
+@@ -4753,13 +4778,12 @@ impl RenderCommandEncoder {
+             || factors.is_some_and(|(buffer, _)| buffer.managed_overs().is_some())
+             || (patch_buffers.iter().flatten()).any(|buffer| buffer.managed_overs().is_some())
+             || overs;
++        let [patch_indices, control_points] = patch_buffers;
++        let read = [index_buffer, arguments, patch_indices, control_points];
++        self.vertex_waits(commands, read)?;
+         self.draw_aliases()?;
+         match each {
+-            true => {
+-                let [patch_indices, control_points] = patch_buffers;
+-                let index = [index_buffer, arguments, patch_indices, control_points];
+-                self.draw_reaches(reads, index, overs, commands)?
+-            }
++            true => self.draw_reaches(reads, read, overs, commands)?,
+             false => {
+                 self.clear_attachment_reads();
+                 self.overs_after(commands);
+@@ -4867,7 +4891,15 @@ impl RenderCommandEncoder {
+             self.push_filled = false;
+         }
+         self.wrote |= writes_memory;
++        if commands {
++            // The states of its commands, which may write memory, are not the encoder's.
++            building.unseen.memory();
++        }
+         (self.drew, self.pass_drew, self.drew_here) = (true, true, true);
++        if let Some(trace) = building.pass_trace() {
++            use ash::vk::Handle as _;
++            trace.pipeline(pipeline.as_raw());
++        }
+         let (bind, first) =
+             building.bind_graphics(&self.core, pipeline, (strides, self.core.feedback_loop));
+         // Set 2 before the first draw of the command buffer whose pipeline reads it.
+@@ -6366,8 +6398,8 @@ impl RenderCommandEncoder {
+     }
+ 
+     /// Ends the pass's rendering, has `record` record into the command buffer, and begins the
+-    /// rendering again, loading what it stored; the rendering's draws since it began are
+-    /// unwritten again. Counted in
++    /// rendering again, using the pass's load and clear operations before its first draw and
++    /// loading what it stored after a draw. Counted in
+     /// [`Metrics::rendering_interrupts`](crate::Metrics::rendering_interrupts); the rendering's end
+     /// resolves each resolve of the pass, each counted in
+     /// [`Metrics::resolves`](crate::Metrics::resolves). Before the
+@@ -6391,10 +6423,10 @@ impl RenderCommandEncoder {
+                 .expect("an encoder holds its command buffer's recording until it ends");
+             return record(building, &self.core);
+         }
+-        // Without the loop, the begin again names the twin that loads every attachment, made
+-        // before the rendering begins or ends here, so a failed make leaves the pass as it was.
++        let resumed = restart_loads_everything(self.pass_drew);
++        // Make the loading twin before ending the rendering so a failure leaves it intact.
+         self.ensure_pass_objects()?;
+-        if let Some(objects) = &self.pass.objects {
++        if let (true, Some(objects)) = (resumed, &self.pass.objects) {
+             objects.resume(&self.core)?;
+         }
+         if !self.begun {
+@@ -6430,18 +6462,109 @@ impl RenderCommandEncoder {
+         if !self.pass_drew {
+             building.count(Metric::RenderingsBeforeFirstDraw);
+         }
++        if self.wrote {
++            // Until `record`'s barrier reaches every command, where it records one that does.
++            building.unseen.memory();
++        }
+         let recorded = record(building, core);
++        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++        {
++            self.restart_loaded_everything = Some(resumed);
++        }
+         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+         // and what `record` recorded orders itself after the rendering and before the next by
+         // barriers of its own.
+-        unsafe { self.pass.begin(&core.device, self.command, true) };
++        unsafe { self.pass.begin(&core.device, self.command, resumed) };
+         self.wrote = false;
+         self.in_place_first_pending = true;
+         (self.drew_here, self.fetch_split_tail) = (false, false);
+         recorded
+     }
+ 
++    /// Keeps what the pass wrote for the barriers after it (`crate::unseen`): its attachments and
++    /// resolve textures by name, and as memory what its functions wrote since the rendering last
++    /// began (an interrupt's barrier reaches every command), the visibility results and what the
++    /// copies its end records write, which each of them keeps again where a barrier came between
++    /// (`Building::owe_pass_copy`).
++    fn unseen(&self, building: &mut Building) {
++        let pass = &self.pass;
++        let copies = self.visibility.is_some()
++            || pass.stand_ins().any(|s| s.copy_out)
++            || pass.targets().any(|t| t.ycbcr.is_some())
++            || (pass.resolving && pass.resolves().any(|r| r.copy.is_some()));
++        if self.wrote || copies {
++            building.unseen.memory();
++            return;
++        }
++        let resolves = pass
++            .resolving
++            .then(|| pass.resolves())
++            .into_iter()
++            .flatten();
++        for texture in (pass.targets().map(|t| &t.texture)).chain(resolves.map(|r| &r.texture)) {
++            match texture.bytes_alone() {
++                Some(placed) => building.unseen.texture(texture.hazard_id(), placed),
++                None => building.unseen.memory(),
++            }
++        }
++    }
++
++    /// Before a draw, where the pass's first barrier left its vertex stages out
++    /// (`crate::unseen`): records a barrier that reaches every command, for which a rendering that
++    /// has begun ends, where a vertex stage of the draw may have to wait for an earlier command.
++    /// One may where it writes
++    /// (`Draws::vertex_writes`), as the command may still read what it writes over; where the
++    /// state's vertex stages read textures at all (`Draws::vertex_textures`) and one of those at
++    /// its slots was written since the last barrier that did, or it reads beyond its slots; where
++    /// such a texture is placed in a heap ([`Unseen::placed`](crate::unseen::Unseen::placed)) and
++    /// the draw may read a placement whose bytes another's meet before its fragments, through a
++    /// slot, a vertex or tessellation factor buffer, one of `read` (its indices, arguments and
++    /// patches) or beyond them; and any may of the `commands` of an indirect command buffer, whose
++    /// states the encoder does not see.
++    fn vertex_waits(&mut self, commands: bool, read: [Option<&Buffer>; 4]) -> Result<(), Error> {
++        let building = (self.building.as_ref())
++            .expect("an encoder holds its command buffer's recording until it ends");
++        let unseen = &building.unseen;
++        if unseen.vertices_wait() {
++            return Ok(());
++        }
++        let met = |place: Option<&Arc<Placement>>| place.is_some_and(|place| place.linked());
++        let placed = |draws: &Draws| {
++            let vertex =
++                |&&(at, _, access): &&(usize, u32, Access)| at != FRAGMENT && access.reads();
++            let slots = (draws.buffers.iter().filter(vertex))
++                .filter_map(|&(at, slot, _)| self.tables[at].buffer(slot));
++            let inputs = (draws.bindings.iter())
++                .filter_map(|binding| self.tables[VERTEX].buffer(binding.index));
++            let factors = self.factors.as_ref().map(|(buffer, _)| &**buffer);
++            let read = read.into_iter().flatten().map(BufferObject::object);
++            (draws.reads_unbound && building.aliased())
++                || (slots.chain(inputs).chain(factors).chain(read))
++                    .any(|buffer| met(buffer.placement()))
++                || (draws.textures.iter().filter(vertex))
++                    .filter_map(|&(at, slot, _)| self.tables[at].texture(slot))
++                    .any(|texture| met(texture.placement()))
++        };
++        let waits = commands
++            || self.pipeline.as_ref().is_some_and(|state| {
++                let draws = &state.inner.compiled.draws;
++                let written = || {
++                    (draws.textures.iter())
++                        .filter(|&&(at, _, access)| at != FRAGMENT && access.reads())
++                        .filter_map(|&(at, slot, _)| self.tables[at].texture(slot))
++                        .any(|texture| unseen.holds(texture.hazard_id()))
++                };
++                draws.vertex_writes
++                    || (draws.vertex_textures && (draws.reads_unbound || written()))
++                    || (unseen.placed() && placed(draws))
++            });
++        match waits {
++            true => self.ordered(),
++            false => Ok(()),
++        }
++    }
++
+     /// `endEncoding`: ends the pass, one `vkCmdEndRendering`, the writes of its visibility
+     /// results, and the pass's second barrier, owed where no attachment moves home. A pass that
+     /// drew nothing begins its rendering here where its load clears an attachment, it resolves, or
+@@ -6529,11 +6652,17 @@ impl RenderCommandEncoder {
+                 building.count(Metric::Resolves);
+             }
+         }
+-        if back.is_empty() {
++        self.unseen(&mut building);
++        // The draws that store a two-plane target's planes sample what the pass rendered, whether
++        // or not it moves home.
++        let stores =
++            (self.pass.colors.iter().flatten()).any(|t| t.ycbcr.as_ref().is_some_and(|y| y.store));
++        if back.is_empty() && !stores {
+             // Nothing moves home: the barrier that orders the pass before later commands is the
+             // segment's next command's, or its end's.
+             building.owe_pass();
+         } else {
++            building.unseen.seen();
+             // SAFETY: the command buffer records outside any rendering; each attachment the
+             // barrier moves is in the layout the pass rendered it in.
+             unsafe {
+@@ -6572,7 +6701,7 @@ impl RenderCommandEncoder {
+                 device.cmd_copy_image_to_buffer(self.command, image, source, copy.buffer, &[region])
+             };
+             (core.counters).resolve_copied(u64::from(width) * u64::from(height) * copy.texel);
+-            building.owe_pass();
++            building.owe_pass_copy();
+         }
+         // Each stand-in the pass stores from copies its render area into the plane, after the
+         // barrier that moved it: a copy Metal does not make. The barrier that orders the copy
+@@ -6593,7 +6722,7 @@ impl RenderCommandEncoder {
+                 )
+             };
+             (core.counters).plane_copied(false, s.bytes(self.pass.reach));
+-            building.owe_pass();
++            building.owe_pass_copy();
+         }
+         // Each two-plane RGB attachment the pass stores: the store draws its image of floats,
+         // home since the barrier above, which ordered the pass's writes before it, into its two
+@@ -6641,7 +6770,7 @@ impl RenderCommandEncoder {
+                 });
+                 // SAFETY: the command buffer records outside any rendering and keeps the texture,
+                 // its planes and its image of floats until it retires; the image is at home,
+-                // shader-read-only, the layout of its element, and each plane in the layout its
++                // the layout of its element, and each plane in the layout its
+                 // attachment names once the barrier moved it.
+                 unsafe {
+                     if !into.is_empty() {
+@@ -6693,7 +6822,7 @@ impl RenderCommandEncoder {
+                 building.overs_after(planes, false);
+                 building.wrote_texture_managed(&t.texture);
+                 building.wrote_texture_managed(&y.chroma);
+-                building.owe_pass();
++                building.owe_pass_copy();
+             }
+         }
+         self.command_buffer.close_encoder(building);
+@@ -6828,6 +6957,12 @@ impl RenderCommandEncoder {
+     pub(crate) fn unrecorded(&self) -> u32 {
+         self.dirty
+     }
++
++    /// Whether the encoder's last restart of the rendering loaded every attachment; `None` before
++    /// one. `tests::render_restart` reads it.
++    pub(crate) fn restart_loaded_everything(&self) -> Option<bool> {
++        self.restart_loaded_everything
++    }
+ }
+ 
+ /// Records the fields of `tests` that differ from `was`, the tests last recorded (every field
+@@ -6899,6 +7034,14 @@ unsafe fn record_reference(device: &ash::Device, command: vk::CommandBuffer, ref
+     }
+ }
+ 
++/// Whether a restart of the rendering loads every attachment: after a draw of the pass, whose
++/// result only the stored images hold; before its first draw, where nothing has written an
++/// attachment, the pass's own load and clear operations still describe every one, and a load
++/// would read back what they set.
++pub(crate) const fn restart_loads_everything(pass_drew: bool) -> bool {
++    pass_drew
++}
++
+ /// The topology of a draw of `primitive_type`, and whether it restarts strips.
+ /// A patch draw's patch index buffer and control-point index buffer, each with its offset, as
+ /// Metal's validation takes them for a state of the control-point index type `index_type`: a
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..eab33bfcc8088f1a876bcbac22a133795d16865b 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -206,9 +206,9 @@ impl Shape {
+         shape
+     }
+ 
+-    /// The same object with every attachment but a resolve's loaded: a pass's begin again after
+-    /// its encoder ended its rendering early, which loads what it stored. A resolve's attachment,
+-    /// which each resolve writes whole, keeps its load.
++    /// The same object with every attachment but a resolve's loaded: a pass's begin again after a
++    /// draw of the pass and an encoder that ended its rendering early, which loads what the draw
++    /// stored. A resolve's attachment, which each resolve writes whole, keeps its load.
+     pub(crate) fn resumed(&self) -> Shape {
+         let mut shape = self.clone();
+         for a in &mut shape.attachments {
+@@ -719,6 +719,20 @@ impl Shape {
+             .map(|a| (a.load, a.stencil_load))
+             .collect()
+     }
++
++    /// This shape with each attachment's load and stencil load from `loads`, a pair for an
++    /// attachment in order: a test's, of the operations a pass's descriptor asks for.
++    #[cfg(test)]
++    pub(crate) fn with_loads(
++        mut self,
++        loads: &[(vk::AttachmentLoadOp, vk::AttachmentLoadOp)],
++    ) -> Shape {
++        for (a, &(load, stencil_load)) in self.attachments.iter_mut().zip(loads) {
++            a.load = load;
++            a.stencil_load = stencil_load;
++        }
++        self
++    }
+ }
+ 
+ /// Whether `t`, a colour attachment below [`IN_PLACE_COLORS`], is its subpass's own input
+diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
+index 93a7224573253e7d6f181e61765d3397a6cef3d5..5b872d2250f13665bd172ce770d0db909ff80491 100644
+--- a/crates/metal2vulkan-runtime/src/tests/draw.rs
++++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
+@@ -4287,13 +4287,11 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+                 // upload's end. In place: the pass's two, the memory barrier's inside the subpass,
+                 // the segment's end. Under unified image layouts the pass's start records nothing,
+                 // and its end only the feedback layout's move home.
+-                let barriers = match (looped, in_place, unified) {
+-                    (true, _, false) => 5,
+-                    (true, _, true) => 4,
+-                    (false, true, false) => 4,
+-                    (false, true, true) => 2,
+-                    (false, false, false) => 9,
+-                    (false, false, true) => 7,
++                let moves = u64::from(!color.renders_at_home());
++                let barriers = match (looped, in_place) {
++                    (true, _) => 4 + moves,
++                    (false, true) => 2 + 2 * moves,
++                    (false, false) => 7 + 2 * moves,
+                 };
+                 assert_eq!(
+                     (
+@@ -4320,10 +4318,8 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+                     .zip(causes(&before))
+                     .map(|(after, before)| after - before)
+                     .collect();
+-                let (start, home) = match unified {
+-                    true => (0, u64::from(looped)),
+-                    false => (1, 1),
+-                };
++                let start = u64::from(!color.renders_at_home());
++                let home = u64::from(looped || start != 0);
+                 let expected = match (looped, in_place) {
+                     (true, _) => [start, home, 0, 0, 1, 0, 2],
+                     (false, true) => [start, home, 0, 0, 1, 0, 1],
+diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
+index 49988aaeba63a5de43fcffe90e05781414f50603..6201d0ac3c93047bb64158176c94cf21fff8ea22 100644
+--- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
++++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
+@@ -22,9 +22,11 @@ pub(crate) mod on_device {
+         Buffer, BufferLayout, ClearColor, ColorAttachmentDescriptor, CommandQueue, Device,
+         DeviceOptions, DrawKind, Error, ExportHandle, FunctionDescriptor, Gap, IndexClass,
+         Instance, Library, LoadAction, MemoryClass, PixelFormat, PlaneSpec, PrimitiveType, Region,
+-        RenderPassDescriptor, RenderPipelineDescriptor, StageSource, SurfaceForm, SurfaceSpec,
+-        Texture, TextureDescriptor, TexturePlace, TextureType, TextureUsage, VisibilityResultMode,
++        RenderPassDescriptor, RenderPipelineDescriptor, StageSource, StorageMode, SurfaceForm,
++        SurfaceSpec, Texture, TextureDescriptor, TexturePlace, TextureType, TextureUsage,
++        VisibilityResultMode,
+     };
++    use metal2vulkan::metal::{BlendFactor, ColorWriteMask};
+     use metal2vulkan_devtools::{engine_dir, llvm_assemble_text, AssembleError};
+ 
+     /// The draw counts of the passes, each over a target of its own.
+@@ -540,6 +542,178 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
+         });
+     }
+ 
++    /// A draw that reads color 0 and returns color 1 alone, as a layer's backdrop is saved, reads
++    /// what the slow draw before it rendered at every pixel, and leaves color 0 as it is,
++    /// whatever mask and blend its pipeline states for the output it has not. On ARM's driver for
++    /// Mali an input attachment's read is ordered after the writes of the attachments its draw
++    /// writes too and of no other (`LoweringInputs::kept_colors`).
++    #[test]
++    fn a_draw_that_saves_the_color_below_it_reads_the_draws_before_it() {
++        const WIDE: u32 = 512;
++        let Some(vertex) = examples() else { return };
++        let bitcode = match llvm_assemble_text(
++            r#"target datalayout = "e-p:64:64-i1:8:8-i8:8-i16:16-i32:32-i64:64-v128:128:128"
++target triple = "air64_v28-apple-macosx26.0.0"
++
++define <{ <4 x float> }> @save(<4 x float> %below) memory(none) {
++  %a = insertvalue <{ <4 x float> }> poison, <4 x float> %below, 0
++  ret <{ <4 x float> }> %a
++}
++
++define <4 x float> @slow(<4 x float> %at) memory(none) {
++entry:
++  %x = extractelement <4 x float> %at, i64 0
++  %y = extractelement <4 x float> %at, i64 1
++  %column = fptoui float %x to i32
++  %row = fptoui float %y to i32
++  %high = shl i32 %row, 16
++  %seed = or i32 %high, %column
++  br label %body
++
++body:
++  %i = phi i32 [ 0, %entry ], [ %next, %body ]
++  %word = phi i32 [ %seed, %entry ], [ %stepped, %body ]
++  %scaled = mul i32 %word, 1664525
++  %stepped = add i32 %scaled, 1013904223
++  %next = add i32 %i, 1
++  %more = icmp ult i32 %next, 4000
++  br i1 %more, label %body, label %done
++
++done:
++  %code = lshr i32 %stepped, 24
++  %shade = uitofp i32 %code to float
++  %unit = fdiv float %shade, 2.550000e+02
++  %r = insertelement <4 x float> <float 0.0, float 0x3FD99999A0000000, float 0x3FE99999A0000000, float 0x3FC99999A0000000>, float %unit, i64 0
++  ret <4 x float> %r
++}
++
++!air.fragment = !{!0, !8}
++!air.version = !{!5}
++!air.language_version = !{!6}
++!air.compile_options = !{!7}
++!0 = !{ptr @save, !1, !3}
++!1 = !{!2}
++!2 = !{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"float4"}
++!3 = !{!4}
++!4 = !{i32 0, !"air.render_target", i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"below"}
++!5 = !{i32 2, i32 8, i32 0}
++!6 = !{!"Metal", i32 4, i32 0, i32 0}
++!7 = !{!"air.compile.framebuffer_fetch_enable"}
++!8 = !{ptr @slow, !9, !11}
++!9 = !{!10}
++!10 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
++!11 = !{!12}
++!12 = !{i32 0, !"air.position", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float4", !"air.arg_name", !"at"}"#,
++        ) {
++            Ok(bitcode) => bitcode,
++            Err(AssembleError::Missing(why)) => {
++                eprintln!("SKIPPED: {why}");
++                return;
++            }
++            Err(error) => panic!("the saving shader: {error:?}"),
++        };
++        let saving = Library::from_air(&bitcode).expect("the saving library");
++        let format = PixelFormat::BGRA8Unorm;
++        let function = |name| {
++            StageSource::Function(FunctionDescriptor::new(
++                saving.function(name).expect("the function"),
++            ))
++        };
++        let mut unwritten = ColorAttachmentDescriptor::new(format);
++        unwritten.write_mask = ColorWriteMask::NONE;
++        let mut drawing = descriptor(&vertex, "colored_fragment", format);
++        drawing.fragment = Some(function("slow"));
++        drawing.color_attachments[1] = Some(unwritten);
++        unwritten.blending_enabled = true;
++        unwritten.destination_rgb_blend_factor = BlendFactor::One;
++        let mut save = descriptor(&vertex, "colored_fragment", format);
++        save.fragment = Some(function("save"));
++        save.color_attachments[0] = Some(unwritten);
++        save.color_attachments[1] = Some(ColorAttachmentDescriptor::new(format));
++        each_device(Label::FetchSavedColor, |name, _, device| {
++            (device.grant_indices(IndexClass::Texture, 4096, 2)).expect("attachment indices");
++            let targets = [4096, 4097].map(|index| {
++                let mut d = TextureDescriptor::new(TextureType::Type2D, format, WIDE, WIDE);
++                d.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
++                d.storage_mode = StorageMode::Shared;
++                (device.new_texture(&d, Some(index))).unwrap_or_else(|e| panic!("{name}: {e}"))
++            });
++            let (drawing, save) = (state(name, &device, &drawing), state(name, &device, &save));
++            let mut buffers = Buffers::new(&device);
++            let whole = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0];
++            let xyz = buffers.of(&device, &floats(&whole));
++            let shades = buffers.of(&device, &floats(&[0.0; 12]));
++            let queue = device.new_command_queue(4).expect("a queue");
++            // What `slow` returns at each pixel, in the format's order: its blue, green and alpha
++            // are 204, 102 and 51 of 255, its red a code of the pixel's own.
++            let (scale, step) = (0..4000).fold((1u32, 0u32), |(scale, step), _| {
++                let next = |word: u32| word.wrapping_mul(1_664_525);
++                (next(scale), next(step).wrapping_add(1_013_904_223))
++            });
++            let want: Vec<[u8; 4]> = (0..WIDE * WIDE)
++                .map(|at| {
++                    let seed = (at / WIDE) << 16 | (at % WIDE);
++                    let word = seed.wrapping_mul(scale).wrapping_add(step);
++                    [204, 102, (word >> 24) as u8, 51]
++                })
++                .collect();
++            for round in 0..8 {
++                let command = queue.command_buffer().expect("a command buffer");
++                let mut pass = RenderPassDescriptor::default();
++                for (slot, target) in targets.iter().enumerate() {
++                    let color = &mut pass.color_attachments[slot];
++                    color.texture = Some(target.clone());
++                    color.load_action = LoadAction::Clear;
++                    color.clear_color = ClearColor {
++                        red: 0.0,
++                        green: 0.0,
++                        blue: 0.0,
++                        alpha: 0.0,
++                    };
++                }
++                let mut encoder = (command.render_command_encoder(&pass)).expect("an encoder");
++                encoder
++                    .set_vertex_buffer(Some(&xyz), 0, 0)
++                    .expect("positions");
++                encoder
++                    .set_vertex_buffer(Some(&shades), 0, 1)
++                    .expect("colors");
++                for state in [&drawing, &save] {
++                    encoder
++                        .set_render_pipeline_state(state)
++                        .expect("the pipeline state");
++                    (encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0))
++                        .unwrap_or_else(|e| panic!("{name}: {e}"));
++                }
++                encoder.end_encoding();
++                run(name, &command);
++                let texels = |texture: &Texture| {
++                    let row = WIDE as usize * 4;
++                    let mut bytes = vec![0; row * WIDE as usize];
++                    let region = Region {
++                        origin: [0; 3],
++                        size: [WIDE, WIDE, 1],
++                    };
++                    let layer = (row * WIDE as usize) as u64;
++                    (texture.get_bytes(&mut bytes, row as u64, layer, region, 0, 0))
++                        .expect("the texels");
++                    bytes
++                };
++                let [drawn, saved] = [&targets[0], &targets[1]].map(texels);
++                let other = |texels: &[u8]| {
++                    (texels.chunks(4).zip(&want))
++                        .filter(|(got, want)| got != want)
++                        .count()
++                };
++                let wrong = [other(&drawn), other(&saved)];
++                assert_eq!(
++                    wrong, [0; 2],
++                    "{name}: round {round}: texels drawn, then saved, wrong"
++                );
++            }
++        });
++    }
++
+     /// `exf_fetch_count` reads its `RGBA32Uint` attachment and writes `count * 3 + (1, 2, 3, 4)`:
+     /// after N draws over a target cleared to `(0, 0, 0, 1)` every texel holds
+     /// `c * 3^N + (k + 1)(3^N - 1) / 2` in channel `k`, exact only where each draw read what the
+diff --git a/crates/metal2vulkan-runtime/src/tests/held_loop_reads.rs b/crates/metal2vulkan-runtime/src/tests/held_loop_reads.rs
+index 2af79abf0e44c37627751a9bb68adc28485225e6..a8ca22f2263cad85f4ba4c27ed363d16e62aa7e7 100644
+--- a/crates/metal2vulkan-runtime/src/tests/held_loop_reads.rs
++++ b/crates/metal2vulkan-runtime/src/tests/held_loop_reads.rs
+@@ -26,6 +26,7 @@ mod on_device {
+         descriptor, examples, floats, library, pass, read, readable, run, state, Buffers, SIDE,
+     };
+     use crate::tests::labels::Label;
++    use crate::texture::TextureObject;
+     use crate::{
+         ColorAttachmentDescriptor, FunctionDescriptor, HostBytes, IndexClass, PixelFormat,
+         PrimitiveType, Region, RenderCommandEncoder, RenderPipelineDescriptor, Resource,
+@@ -196,12 +197,9 @@ mod on_device {
+                 );
+                 let want = u64::from(through_slot && looped);
+                 assert_eq!(loop_reads, want, "{name} {case}: the pass's loop reads");
+-                // Under unified image layouts only a slot's read through the loop holds the target
+-                // out of home.
+-                let want = match device.core().unified_layouts {
+-                    true => u64::from(through_slot && looped),
+-                    false => u64::from(case != "control"),
+-                };
++                let want = u64::from(
++                    case != "control" && (!color.renders_at_home() || (through_slot && looped)),
++                );
+                 assert_eq!(
+                     unslotted, want,
+                     "{name} {case}: the pass's unslotted attachment reads"
+@@ -319,7 +317,7 @@ mod on_device {
+                 "{name}: the attachments walked by {DRAWS} draws after the first: before the \
+                  target's read declaration, after it, and of the argument-buffer pipeline state"
+             );
+-            let want = match device.core().unified_layouts {
++            let want = match color.renders_at_home() {
+                 true => 0,
+                 false => DRAWS + 1,
+             };
+diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
+index e932be642cf9d29851262a96387953a587eaf1fd..0355115bf7195454775fbc64bf5c30e4dcda79af 100644
+--- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
++++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
+@@ -110,6 +110,8 @@ fn draws(fields: Vec<(DrawPlace, usize, FieldValue)>) -> Draws {
+         levels: Vec::new(),
+         bindings: Vec::new(),
+         strides: false,
++        vertex_textures: false,
++        vertex_writes: false,
+         reads_unbound: false,
+         handle_float_images: false,
+         planes: false,
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 2d077571eb70315fd39c8778044042e0a6f4cdee..f452db1d0351a5ca4a3ff08da4988c958373f7fb 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -1069,6 +1069,12 @@ labels! {
+     VariantMakes = "variant_makes",
+     VertexLoopEnables = "vertex_loop_enables",
+     VertexStrides = "vertex_strides",
++    FetchSavedColor = "saved_color",
++    RenderRestart = "render_restart",
++    VertexWaits = "vertex_waits",
++    VertexWaitsHeap = "vertex_waits_heap",
++    VertexWaitsPlanes = "vertex_waits_planes",
++    VertexWaitsResolve = "vertex_waits_resolve",
+     ViewLoopReads = "view_loop_reads",
+     ViewRetention = "view_retention",
+     ViewStorage = "view_storage",
+diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+index 4ed1cb0183a519387dd4ba090b12590484f69356..78242668f4f85912ad3cd36e88e5e8d693d910e2 100644
+--- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
++++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+@@ -2656,9 +2656,10 @@ mod on_device {
+                 .filter(|n| n.what == "a barrier's old layout")
+                 .map(|n| n.layout.as_raw())
+                 .collect();
++            // A pass that renders the target at home moves it nowhere.
+             assert_eq!(
+                 clear_olds.first().copied(),
+-                Some(vk::ImageLayout::UNDEFINED.as_raw()),
++                (!target.renders_at_home()).then_some(vk::ImageLayout::UNDEFINED.as_raw()),
+                 "{name}: full-extent color Clear away barrier must use UNDEFINED, got {clear_olds:?}"
+             );
+             (target.get_bytes(&mut got, ROW, 0, whole, 0, 0))
+diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
+index 0c7e71df5e12b597851f80ea50f176224e1c1a7c..87627cb880e9a1f27399ed2ea5a29a57fa6f9dd4 100644
+--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
+@@ -193,6 +193,7 @@ mod refusal_basis;
+ mod releases_done;
+ mod render;
+ mod render_pass;
++mod render_restart;
+ mod resolve;
+ mod restore_batch;
+ mod restore_waits;
+@@ -249,6 +250,8 @@ mod upload;
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+ mod validation;
+ mod vertex_strides;
++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
++mod vertex_waits;
+ mod view;
+ mod view_loop_reads;
+ mod viewports;
+diff --git a/crates/metal2vulkan-runtime/src/tests/pass.rs b/crates/metal2vulkan-runtime/src/tests/pass.rs
+index 1c8c17e7ea0661e576ae587c83453c786cd78fc8..f1c08d71db980e8aa249350a848f5e8e0e7e8efb 100644
+--- a/crates/metal2vulkan-runtime/src/tests/pass.rs
++++ b/crates/metal2vulkan-runtime/src/tests/pass.rs
+@@ -397,6 +397,12 @@ mod on_device {
+                 .record_for_test(&[], |_, _| {})
+                 .expect("a command buffer's commands");
+             run(name, &first);
++            // The barriers that move the shader-read texture to the layout a pass renders it in and
++            // back: none where that is its home.
++            let moves = match colors.renders_at_home() {
++                true => 0,
++                false => 2,
++            };
+ 
+             // Clears into a level of a shader-read texture, an integer texture and a stencil.
+             let mut d = RenderPassDescriptor::default();
+@@ -425,7 +431,6 @@ mod on_device {
+                 .end_encoding();
+             run(name, &command_buffer);
+             let after = counters.metrics();
+-            let unified = device.core().unified_layouts;
+             assert_eq!(
+                 (
+                     after.submissions - before.submissions,
+@@ -433,7 +438,7 @@ mod on_device {
+                     after.bytes_copied - before.bytes_copied,
+                     after.passes - before.passes,
+                 ),
+-                (1, if unified { 1 } else { 3 }, 0, 1),
++                (1, 1 + moves, 0, 1),
+                 "{name}: submissions, barriers, bytes copied, passes"
+             );
+             assert_eq!(
+@@ -463,8 +468,8 @@ mod on_device {
+             }
+ 
+             // A load and store keeps the texels; a clear cut to 2x1 reaches 32 pixels a side, cut
+-            // to the 4x2 level: the whole level. Two passes, two barriers each, and no new view;
+-            // under unified image layouts the second pass's start and the command buffer's end.
++            // to the 4x2 level: the whole level. Two passes, two barriers each where each moves the
++            // texture, else the one between them, and no new view.
+             let mut keep = RenderPassDescriptor::default();
+             keep.color_attachments[0].texture = Some(colors.clone());
+             keep.color_attachments[0].level = 1;
+@@ -491,7 +496,7 @@ mod on_device {
+                     after.barriers - before.barriers,
+                     after.passes - before.passes,
+                 ),
+-                (1, if unified { 2 } else { 5 }, 2),
++                (1, if moves == 0 { 2 } else { 5 }, 2),
+                 "{name}: submissions, barriers, passes"
+             );
+             assert_eq!(
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+index 2b9bfe82d6ab69b4cabbfc770d87a3edddc2a3e2..475b08321778d58ca8a4de4a98ddfa081e92e8d6 100644
+--- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
+@@ -171,6 +171,34 @@ fn the_begin_again_loads_everything() {
+     }
+ }
+ 
++#[test]
++fn a_restart_before_the_first_draw_keeps_the_passes_own_loads_and_clears() {
++    use crate::render_encoder::restart_loads_everything;
++    let clear = vk::AttachmentLoadOp::CLEAR;
++    let load = vk::AttachmentLoadOp::LOAD;
++    let dont_care = vk::AttachmentLoadOp::DONT_CARE;
++    // Two colours, the first cleared and the second loaded, and one depth-stencil attachment
++    // cleared in both aspects: the operations a pass's descriptor asks for.
++    let original = [(clear, dont_care), (load, dont_care), (clear, clear)];
++    let shape = Shape::of(&form(&[A, B], 0, D, D), false).with_loads(&original);
++    assert!(shape.loads() == original);
++    let resumed = shape.resumed();
++    let everything = [(load, load); 3];
++    assert!(resumed.loads() == everything);
++    // Before the pass's first draw nothing has written an attachment: the pass's own operations
++    // still apply. After a draw only the stored images hold its result: load every attachment.
++    for (pass_drew, chosen) in [(false, &shape), (true, &resumed)] {
++        assert_eq!(restart_loads_everything(pass_drew), pass_drew);
++        assert!(
++            chosen.loads()
++                == match pass_drew {
++                    false => original,
++                    true => everything,
++                }
++        );
++    }
++}
++
+ #[test]
+ fn the_device_keeps_the_last_sixty_four() {
+     let mut kept: Kept<u32, u32> = Kept::new();
+diff --git a/crates/metal2vulkan-runtime/src/tests/render_restart.rs b/crates/metal2vulkan-runtime/src/tests/render_restart.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfb03bc1c17d81f6a76c81663c35640fe47eae7f
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/render_restart.rs
+@@ -0,0 +1,185 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! A pass's rendering that ends and begins again before its first draw, and again after one, under
++//! a device cfg, on every device of the cfg's kind. The first begin again is the pass's own: no
++//! draw has written an attachment, so its load and clear operations still describe every one, and
++//! the encoder restarts with them instead of loading what the interruption stored. The second is
++//! the twin that loads every attachment: a draw's result lives only in the stored images.
++//!
++//! The pass clears its colour to opaque red and its depth to far. Its first draw reads the colour
++//! through a texture at its first texel, which ends and begins the rendering before the draw, and
++//! fails the depth test (`Greater` against far): the red clear and far depth must survive into the
++//! second segment. A blue draw over the bottom half writes there. A memory barrier after it, then
++//! another first-texel read under `Always` over the top-left quarter, ends and begins the rendering
++//! again after a draw, loading every attachment: the read is the red clear plus blue, over red at
++//! the rest of the top and blue below. The depth stays far over the top and near below.
++//!
++//! `examples/runtime_examples.ll`'s `colored_fragment`, `first_texel_fragment` and
++//! `colored_vertex` are the functions; `llvm-as` assembles them, without it the test skips visibly.
++
++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
++mod on_device {
++    use crate::tests::command::on_device::each_device;
++    use crate::tests::draw::on_device::{
++        descriptor, examples, floats, read, readable, run, state, texels, vertices, Buffers, BLUE,
++        SIDE,
++    };
++    use crate::tests::labels::Label;
++    use crate::texture::TextureObject;
++    use crate::{
++        ClearColor, CompareFunction, DepthStencilDescriptor, Error, IndexClass, LoadAction,
++        PixelFormat, PrimitiveType, RenderPassDescriptor, ScissorRect, StorageMode, StoreAction,
++        TextureDescriptor, TextureType, TextureUsage,
++    };
++
++    /// The pass's colour attachment clear: opaque red.
++    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
++    /// The first-texel read of the red clear plus the whole triangle's blue, where the last
++    /// reading draw writes.
++    const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
++    /// The depth the pass clears to: far, past the fixture's depth of 0.
++    const FAR: f32 = 1.0;
++
++    #[test]
++    fn every_device_restarts_with_the_passes_loads_before_a_draw_and_loads_after_one() {
++        let Some(library) = examples() else {
++            return;
++        };
++        let mut plain = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
++        let mut reading = descriptor(&library, "first_texel_fragment", PixelFormat::RGBA8Unorm);
++        for d in [&mut plain, &mut reading] {
++            d.depth_format = Some(PixelFormat::Depth32Float);
++        }
++        each_device(Label::RenderRestart, |name, _, device| {
++            (device.grant_indices(IndexClass::Texture, 4096, 2)).expect("a grant");
++            let plain = state(name, &device, &plain);
++            let reading = state(name, &device, &reading);
++            let depth_state = |compare, write| {
++                let mut d = DepthStencilDescriptor::default();
++                d.depth_compare_function = compare;
++                d.depth_write_enabled = write;
++                device.new_depth_stencil_state(&d)
++            };
++            // The first draw fails against far, the second passes, and the last tests nothing.
++            let greater = depth_state(CompareFunction::Greater, true);
++            let less = depth_state(CompareFunction::Less, true);
++            let always = depth_state(CompareFunction::Always, false);
++            let color = readable(&device, PixelFormat::RGBA8Unorm, 1, 4096);
++            let mut zd =
++                TextureDescriptor::new(TextureType::Type2D, PixelFormat::Depth32Float, SIDE, SIDE);
++            zd.usage = TextureUsage::SHADER_READ | TextureUsage::RENDER_TARGET;
++            zd.storage_mode = StorageMode::Shared;
++            let depth = (device.new_texture(&zd, Some(4097)))
++                .unwrap_or_else(|error| panic!("{name}: a depth texture: {error}"));
++            let mut pass = RenderPassDescriptor::default();
++            let c = &mut pass.color_attachments[0];
++            c.texture = Some(color.clone());
++            c.load_action = LoadAction::Clear;
++            c.clear_color = ClearColor::new(
++                f64::from(RED[0]),
++                f64::from(RED[1]),
++                f64::from(RED[2]),
++                f64::from(RED[3]),
++            );
++            c.store_action = StoreAction::Store;
++            let z = &mut pass.depth_attachment;
++            z.texture = Some(depth.clone());
++            z.load_action = LoadAction::Clear;
++            z.store_action = StoreAction::Store;
++            z.clear_depth = f64::from(FAR);
++            let mut buffers = Buffers::new(&device);
++            let (positions, colors) = vertices(&device, &mut buffers);
++            let queue = device.new_command_queue(4).expect("a queue");
++            // The upload that moves the new images from undefined to their home layouts, in a
++            // submission apart.
++            let upload = queue.command_buffer().expect("a command buffer");
++            (upload.record_for_test(&[], |_, _| {})).expect("a command buffer's commands");
++            run(name, &upload);
++            let counters = device.counters();
++            let before = counters.metrics();
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut encoder = (command_buffer.render_command_encoder(&pass))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            let draw = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++            draw(encoder.set_vertex_buffer(Some(&positions), 0, 0));
++            draw(encoder.set_vertex_buffer(Some(&colors), 0, 1));
++            draw(encoder.set_fragment_texture(Some(&color), 0));
++            // The pass's first read of its attachment ends and begins the rendering before its
++            // first draw; the draw then fails `Greater` against far.
++            draw(encoder.set_render_pipeline_state(&reading));
++            draw(encoder.set_depth_stencil_state(Some(&greater)));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            assert_eq!(
++                encoder.restart_loaded_everything(),
++                Some(false),
++                "{name}: the first restart keeps the pass's own loads and clears"
++            );
++            // Blue over the bottom half passes `Less` against far and writes depth 0 there.
++            encoder.set_scissor_rect(ScissorRect {
++                x: 0,
++                y: u64::from(SIDE / 2),
++                width: u64::from(SIDE),
++                height: u64::from(SIDE / 2),
++            });
++            draw(encoder.set_render_pipeline_state(&plain));
++            draw(encoder.set_depth_stencil_state(Some(&less)));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
++            // The barrier leaves the next attachment read owed after a draw: it ends and begins
++            // the rendering again, this time loading every attachment.
++            draw(encoder.memory_barrier());
++            encoder.set_scissor_rect(ScissorRect {
++                x: 0,
++                y: 0,
++                width: u64::from(SIDE / 2),
++                height: u64::from(SIDE / 2),
++            });
++            draw(encoder.set_render_pipeline_state(&reading));
++            draw(encoder.set_depth_stencil_state(Some(&always)));
++            draw(encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
++            assert_eq!(
++                encoder.restart_loaded_everything(),
++                Some(true),
++                "{name}: the restart after a draw loads every attachment"
++            );
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            let after = counters.metrics();
++            assert_eq!(
++                after.rendering_interrupts - before.rendering_interrupts,
++                2,
++                "{name}: renderings ended and begun again before and after the first draw"
++            );
++            // The first texel read is the red clear plus the triangle's blue where the last draw
++            // writes; the rest of the top keeps the clear, and the bottom the blue draw. Had the
++            // restart after the draw cleared instead of loaded, the bottom would be red; had the
++            // first restart not cleared, the top's red would not be the descriptor's.
++            assert_eq!(
++                read(&color, 4),
++                texels(|x, y| match (x < SIDE / 2 && y < SIDE / 2, y < SIDE / 2) {
++                    (true, _) => MAGENTA,
++                    (false, true) => RED,
++                    (false, false) => BLUE,
++                }),
++                "{name}: the colour across both restarts"
++            );
++            if depth.unit().is_some() {
++                let far = (0..SIDE * SIDE)
++                    .map(|at| match at / SIDE < SIDE / 2 {
++                        true => FAR,
++                        false => 0.0,
++                    })
++                    .collect::<Vec<_>>();
++                assert_eq!(
++                    read(&depth, 4),
++                    floats(&far),
++                    "{name}: far above the top, the blue draw's near depth below"
++                );
++            } else {
++                println!("{name}: the depth's bytes are not copied on this device");
++            }
++            println!(
++                "render_restart: {name}: the first restart kept the pass's clears, the one after \
++                 a draw loaded the stored colour and depth"
++            );
++        });
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/tests/resolve.rs b/crates/metal2vulkan-runtime/src/tests/resolve.rs
+index 0f55e67650a599cc3779d2a75177fe4bec7602ec..c7063690fe749c76874378630910492039fcd3a6 100644
+--- a/crates/metal2vulkan-runtime/src/tests/resolve.rs
++++ b/crates/metal2vulkan-runtime/src/tests/resolve.rs
+@@ -879,6 +879,13 @@ mod on_device {
+                         let encoder = (command_buffer.render_command_encoder(&walk))
+                             .unwrap_or_else(|e| panic!("{name}: {kind} at {pitch}: {e}"));
+                         encoder.end_encoding();
++                        // The copy from the resolve image comes after the barrier that moved it.
++                        assert!(
++                            !through
++                                || command_buffer.wrote_memory_for_test().expect("a recording"),
++                            "{name}: {kind} at {pitch}: {form}, the copied bytes are kept for the \
++                             vertex stages after the pass"
++                        );
+                         read(command_buffer, &over);
+                         if managed {
+                             let mut blit = command_buffer.blit_command_encoder().expect("a blit");
+diff --git a/crates/metal2vulkan-runtime/src/tests/vertex_waits.rs b/crates/metal2vulkan-runtime/src/tests/vertex_waits.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e38c208df7d8512978faa0e97b734b9c742b3f00
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/vertex_waits.rs
+@@ -0,0 +1,421 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! Draws whose vertex functions read what an earlier pass rendered, where a pass's first barrier
++//! leaves its vertex stages out (`crate::unseen`): a barrier that reaches them comes before the
++//! draw, once, ahead of the rendering where the draw is the pass's first and else between two
++//! renderings, and the draw reads what the pass rendered; a draw that reads no such texture has
++//! none.
++//!
++//! A texture placed in a heap is known by name as another is, and a draw whose vertex function
++//! reads a placement that shares its memory with another waits too.
++//!
++//! What a pass's end copies, after the barrier that moves its attachments home, is memory that the
++//! vertex stages after the pass wait for: a two-plane target's store and a resolve's copy into a
++//! buffer.
++//!
++//! `examples/icb_direct_arguments`' `texture_vertex` reads the first texel of its texture and its
++//! fragment function returns it over the whole target. `llvm-as` assembles the functions; without
++//! it the test skips visibly.
++
++use crate::tests::blit::on_device::settled;
++use crate::tests::command::on_device::each_device;
++use crate::tests::draw::on_device::{library, pass, read, readable, run, state, SIDE};
++use crate::tests::labels::Label;
++use crate::texture::TextureObject;
++use crate::{
++    ClearColor, ColorAttachmentDescriptor, CommandBuffer, Error, FunctionDescriptor, HeapRange,
++    HostBytes, IndexClass, LoadAction, MemoryClass, PixelFormat, PrimitiveType, Region,
++    RenderPipelineDescriptor, StageSource, StorageMode, StoreAction, Texture, TextureDescriptor,
++    TextureType, TextureUsage,
++};
++use metal2vulkan_devtools::fixtures_dir;
++
++/// Passes of one command buffer, each drawing the texel its vertex function reads into the texture
++/// the next one reads, after a pass that cleared the first: each reads what the pass before it
++/// rendered. On a device whose passes render such a texture at home, each has one barrier more,
++/// before its first draw of that texture, and ends its rendering for it where it drew another
++/// before; a pass that draws a texture the host wrote has none, and neither has any where each pass
++/// moves its attachment, whose first barrier reaches every stage.
++#[test]
++fn every_device_draws_what_an_earlier_pass_rendered_through_a_vertex_texture() {
++    let Some(library) = library(&fixtures_dir().join("examples/icb_direct_arguments.ll")) else {
++        return;
++    };
++    let function = |name| {
++        StageSource::Function(FunctionDescriptor::new(
++            library.function(name).expect("the function"),
++        ))
++    };
++    let mut d = RenderPipelineDescriptor::new(function("texture_vertex"));
++    d.fragment = Some(function("plain_fragment"));
++    d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
++    each_device(Label::VertexWaits, |name, _, device| {
++        (device.grant_indices(IndexClass::Texture, 4096, 8))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let reading = state(name, &device, &d);
++        let targets: Vec<Texture> = (0..5)
++            .map(|i| readable(&device, PixelFormat::RGBA8Unorm, 1, 4096 + i))
++            .collect();
++        let host = readable(&device, PixelFormat::RGBA8Unorm, 1, 4102);
++        let [green, red] = [[0u8, 255, 0, 255], [255u8, 0, 0, 255]]
++            .map(|texel| texel.repeat((SIDE * SIDE) as usize));
++        let whole = Region {
++            origin: [0; 3],
++            size: [SIDE, SIDE, 1],
++        };
++        let row = u64::from(SIDE * 4);
++        (host.replace_region(
++            whole,
++            0,
++            0,
++            HostBytes::from(&green[..]),
++            row,
++            row * u64::from(SIDE),
++        ))
++        .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let queue = device.new_command_queue(4).expect("a queue");
++        // The upload that moves the new textures to their home layouts, in a submission apart.
++        let upload = queue.command_buffer().expect("a command buffer");
++        (upload.record_for_test(&[], |_, _| {})).expect("a command buffer's commands");
++        run(name, &upload);
++        let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++        let counters = device.counters();
++        settled(&device);
++        let before = counters.metrics();
++        let command_buffer = queue.command_buffer().expect("a command buffer");
++        // Red from a clear, then through each texture after it; green from the host's last.
++        let mut cleared = pass(&targets[0], None);
++        cleared.color_attachments[0].load_action = LoadAction::Clear;
++        cleared.color_attachments[0].clear_color = ClearColor::new(1.0, 0.0, 0.0, 1.0);
++        (command_buffer.render_command_encoder(&cleared))
++            .unwrap_or_else(|error| panic!("{name}: {error}"))
++            .end_encoding();
++        let reads = [
++            [&targets[0], &targets[0]],
++            [&targets[1], &targets[1]],
++            [&host, &targets[2]],
++            [&host, &host],
++        ];
++        for (sources, target) in reads.into_iter().zip(&targets[1..]) {
++            let mut encoder = (command_buffer.render_command_encoder(&pass(target, None)))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            ok(encoder.set_render_pipeline_state(&reading));
++            for source in sources {
++                ok(encoder.set_vertex_texture(Some(source), 0));
++                ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            }
++            encoder.end_encoding();
++        }
++        run(name, &command_buffer);
++        let after = counters.metrics();
++        for (at, target) in targets.iter().enumerate() {
++            let want = if at == 4 { &green } else { &red };
++            assert!(read(target, 4) == *want, "{name}: target {at}'s texels");
++        }
++        assert_eq!(
++            [
++                after.other_barriers - before.other_barriers,
++                after.rendering_interrupts - before.rendering_interrupts
++            ],
++            if targets[0].renders_at_home() {
++                [3, 1]
++            } else {
++                [0, 0]
++            },
++            "{name}: barriers, one for each pass that reads what the pass before it rendered, and \
++             renderings ended for one, where the passes render at home"
++        );
++    });
++}
++
++/// The same of textures placed in a heap: a pass after one that rendered `alone`, whose bytes no
++/// other placement's meet, leaves its vertex stages out of its first barrier, and has another
++/// where its draw's vertex function reads `alone`, or `shared`, whose memory another placement
++/// shares; a pass whose draws read a texture of memory of its own has none.
++#[test]
++fn every_device_waits_for_a_placed_texture_where_a_vertex_function_may_read_it() {
++    let Some(library) = library(&fixtures_dir().join("examples/icb_direct_arguments.ll")) else {
++        return;
++    };
++    let function = |name| {
++        StageSource::Function(FunctionDescriptor::new(
++            library.function(name).expect("the function"),
++        ))
++    };
++    let mut d = RenderPipelineDescriptor::new(function("texture_vertex"));
++    d.fragment = Some(function("plain_fragment"));
++    d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
++    each_device(Label::VertexWaitsHeap, |name, _, device| {
++        (device.grant_indices(IndexClass::Texture, 4096, 8))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let reading = state(name, &device, &d);
++        let len = MemoryClass::Private.block_len();
++        let block = (device.take_block(MemoryClass::Private, len))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let heap = HeapRange {
++            block: block.id,
++            offset: 0,
++            len,
++        };
++        let mut t =
++            TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, SIDE, SIDE);
++        t.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
++        t.storage_mode = StorageMode::Private;
++        let fit = (device.heap_texture_size_and_align(&t))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let stride = fit.size.next_multiple_of(fit.align);
++        let place = |at: u64, index| {
++            (device.new_heap_texture(&t, Some(index), heap, at * stride))
++                .unwrap_or_else(|error| panic!("{name}: {error}"))
++        };
++        let [alone, shared, over] = [(0, 4096), (1, 4097), (1, 4098)].map(|(at, i)| place(at, i));
++        let targets: Vec<Texture> = (0..3)
++            .map(|i| readable(&device, PixelFormat::RGBA8Unorm, 1, 4099 + i))
++            .collect();
++        let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++        let clear = |commands: &CommandBuffer, texture: &Texture, color| {
++            let mut cleared = pass(texture, None);
++            cleared.color_attachments[0].load_action = LoadAction::Clear;
++            cleared.color_attachments[0].clear_color = color;
++            (commands.render_command_encoder(&cleared))
++                .unwrap_or_else(|error| panic!("{name}: {error}"))
++                .end_encoding();
++        };
++        let queue = device.new_command_queue(4).expect("a queue");
++        let before = queue.command_buffer().expect("a command buffer");
++        clear(&before, &shared, ClearColor::new(0.0, 0.0, 1.0, 1.0));
++        clear(&before, &targets[2], ClearColor::new(0.0, 1.0, 0.0, 1.0));
++        run(name, &before);
++        let counters = device.counters();
++        settled(&device);
++        let before = counters.metrics();
++        let command_buffer = queue.command_buffer().expect("a command buffer");
++        let draw = |source: &Texture, target: &Texture| {
++            let mut encoder = (command_buffer.render_command_encoder(&pass(target, None)))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            ok(encoder.set_vertex_texture(Some(source), 0));
++            ok(encoder.set_render_pipeline_state(&reading));
++            ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            encoder.end_encoding();
++        };
++        clear(&command_buffer, &alone, ClearColor::new(1.0, 0.0, 0.0, 1.0));
++        draw(&alone, &targets[0]);
++        clear(&command_buffer, &alone, ClearColor::new(0.0, 0.0, 0.0, 1.0));
++        // Green, which the command buffer before rendered.
++        draw(&targets[2], &targets[1]);
++        clear(&command_buffer, &alone, ClearColor::new(0.0, 0.0, 0.0, 1.0));
++        draw(&shared, &targets[2]);
++        run(name, &command_buffer);
++        let after = counters.metrics();
++        let [red, green, blue] = [[255u8, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
++            .map(|texel| texel.repeat((SIDE * SIDE) as usize));
++        for (at, (target, want)) in targets.iter().zip([red, green, blue]).enumerate() {
++            assert!(read(target, 4) == want, "{name}: target {at}'s texels");
++        }
++        let home = targets[0].renders_at_home() && alone.renders_at_home();
++        assert_eq!(
++            after.other_barriers - before.other_barriers,
++            if home { 2 } else { 0 },
++            "{name}: barriers for the reads of `alone` and `shared`"
++        );
++        drop((alone, shared, over, targets, command_buffer, queue));
++        (device.release_block(block)).unwrap_or_else(|error| panic!("{name}: {error}"));
++    });
++}
++
++/// The draws that store a two-plane target's planes come after the pass and before what reads the
++/// planes: one barrier orders them after what the pass rendered, whether the pass moves another
++/// attachment home (a depth texture shaders read) or nothing, and a vertex function of the next
++/// pass that reads the luma's bytes through a texture of its own reads what they stored.
++#[test]
++fn every_device_orders_a_two_plane_target_s_store_after_its_pass_and_before_a_vertex_function() {
++    const WIDE: u32 = 512;
++    const LUMA: u64 = WIDE as u64;
++    const CHROMA: u64 = 2 * WIDE as u64;
++    let Some(library) = library(&fixtures_dir().join("examples/icb_direct_arguments.ll")) else {
++        return;
++    };
++    let function = |name| {
++        StageSource::Function(FunctionDescriptor::new(
++            library.function(name).expect("the function"),
++        ))
++    };
++    let mut d = RenderPipelineDescriptor::new(function("texture_vertex"));
++    d.fragment = Some(function("plain_fragment"));
++    d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
++    each_device(Label::VertexWaitsPlanes, |name, _, device| {
++        if !device.core().translator.profile().second_planes() {
++            println!("{name}: no second planes");
++            return;
++        }
++        (device.grant_indices(IndexClass::Texture, 4096, 8))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let reading = state(name, &device, &d);
++        let len = u64::from(WIDE) * (LUMA + CHROMA);
++        let block = (device.take_block(MemoryClass::Shared, len))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let buffer = (device.new_buffer(block.id, 0, len, Some(0)))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let sized = |format, usage| {
++            let mut t = TextureDescriptor::new(TextureType::Type2D, format, WIDE, WIDE);
++            t.usage = usage;
++            t
++        };
++        let read_and_rendered = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
++        // Two indices each: the texture and its chroma plane.
++        let planes = [
++            (PixelFormat::RGB84442P, 4096),
++            (PixelFormat::RGB84202P, 4101),
++        ];
++        let planes = planes.map(|(format, index)| {
++            (buffer.new_ycbcr_texture(
++                &sized(format, read_and_rendered),
++                Some(index),
++                [(0, LUMA), (u64::from(WIDE) * LUMA, CHROMA)],
++                (crate::YCbCrRange::Full, crate::YCbCrMatrix::Bt709),
++            ))
++            .unwrap_or_else(|error| panic!("{name}: {format:?}: {error}"))
++        });
++        let luma = (buffer.new_texture(
++            &sized(PixelFormat::R8Unorm, TextureUsage::SHADER_READ),
++            Some(4098),
++            0,
++            LUMA,
++        ))
++        .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let mut deep = sized(PixelFormat::Depth32Float, read_and_rendered);
++        deep.storage_mode = StorageMode::Private;
++        let depth = (device.new_texture(&deep, Some(4099)))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let target = readable(&device, PixelFormat::RGBA8Unorm, 1, 4100);
++        let queue = device.new_command_queue(4).expect("a queue");
++        let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++        let counters = device.counters();
++        // The luma is the green, another in each case.
++        let cases = [
++            (51u8, &planes[0], None),
++            (102, &planes[0], Some(&depth)),
++            (153, &planes[1], None),
++            (204, &planes[1], Some(&depth)),
++        ];
++        for (code, planes, sibling) in cases {
++            let format = planes.descriptor().pixel_format;
++            let with = sibling.map_or("alone", |_| "beside a depth texture");
++            let with = format!("{format:?} {with}");
++            settled(&device);
++            let before = counters.metrics();
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut cleared = pass(planes, None);
++            cleared.color_attachments[0].clear_color =
++                ClearColor::new(0.2, f64::from(code) / 255.0, 0.6, 1.0);
++            if let Some(depth) = sibling {
++                cleared.depth_attachment.texture = Some(depth.clone());
++                cleared.depth_attachment.load_action = LoadAction::Clear;
++            }
++            (command_buffer.render_command_encoder(&cleared))
++                .unwrap_or_else(|error| panic!("{name}: {error}"))
++                .end_encoding();
++            assert!(
++                command_buffer.wrote_memory_for_test().expect("a recording"),
++                "{name}: {with}: the stored planes are kept for the vertex stages after the pass"
++            );
++            let mut encoder = (command_buffer.render_command_encoder(&pass(&target, None)))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            ok(encoder.set_render_pipeline_state(&reading));
++            ok(encoder.set_vertex_texture(Some(&luma), 0));
++            ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            let after = counters.metrics();
++            assert!(
++                after.pass_home_barriers - before.pass_home_barriers >= 1,
++                "{name}: {with}: no barrier between the pass and the draws that store its planes"
++            );
++            let want = [code, 0, 0, 255].repeat((SIDE * SIDE) as usize);
++            assert!(
++                read(&target, 4) == want,
++                "{name}: {with}: the luma a vertex function read"
++            );
++        }
++    });
++}
++
++/// A resolve into a texture over a buffer that no pass renders into in place goes through the
++/// texture's resolve image, which a copy takes to the buffer after the barrier that ends the pass:
++/// a vertex function of the next pass that reads the buffer's bytes through a texture of its own
++/// reads what the copy wrote, as after a resolve in place.
++#[test]
++fn every_device_orders_a_resolve_s_copy_into_a_buffer_before_a_vertex_function() {
++    const WIDE: u32 = 512;
++    const ROW: u64 = 4 * WIDE as u64;
++    let Some(library) = library(&fixtures_dir().join("examples/icb_direct_arguments.ll")) else {
++        return;
++    };
++    let function = |name| {
++        StageSource::Function(FunctionDescriptor::new(
++            library.function(name).expect("the function"),
++        ))
++    };
++    let mut d = RenderPipelineDescriptor::new(function("texture_vertex"));
++    d.fragment = Some(function("plain_fragment"));
++    d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
++    each_device(Label::VertexWaitsResolve, |name, _, device| {
++        (device.grant_indices(IndexClass::Texture, 4096, 8))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let reading = state(name, &device, &d);
++        let len = u64::from(WIDE) * ROW;
++        let block = (device.take_block(MemoryClass::Shared, len))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let buffer = (device.new_buffer(block.id, 0, len, Some(0)))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let format = PixelFormat::RGBA8Unorm;
++        let mut td = TextureDescriptor::new(TextureType::Type2D, format, WIDE, WIDE);
++        td.usage = TextureUsage::SHADER_READ;
++        let [over, bytes] = [4096, 4097].map(|index| {
++            (buffer.new_texture(&td, Some(index), 0, ROW))
++                .unwrap_or_else(|error| panic!("{name}: {error}"))
++        });
++        let renders =
++            (over.object().image_usage()).contains(ash::vk::ImageUsageFlags::COLOR_ATTACHMENT);
++        let through = over.copied_over().is_none() && !renders;
++        println!("{name}: through a resolve image: {through}");
++        let mut samples =
++            TextureDescriptor::new(TextureType::Type2DMultisample, format, WIDE, WIDE);
++        samples.sample_count = 4;
++        samples.usage = TextureUsage::RENDER_TARGET;
++        samples.storage_mode = StorageMode::Private;
++        let samples = (device.new_texture(&samples, Some(4098)))
++            .unwrap_or_else(|error| panic!("{name}: {error}"));
++        let target = readable(&device, format, 1, 4099);
++        let queue = device.new_command_queue(4).expect("a queue");
++        let ok = |result: Result<(), Error>| result.unwrap_or_else(|e| panic!("{name}: {e}"));
++        for code in [102u8, 204] {
++            settled(&device);
++            let command_buffer = queue.command_buffer().expect("a command buffer");
++            let mut resolving = pass(&samples, None);
++            let color = &mut resolving.color_attachments[0];
++            color.clear_color = ClearColor::new(f64::from(code) / 255.0, 0.0, 0.0, 1.0);
++            color.store_action = StoreAction::MultisampleResolve;
++            color.resolve_texture = Some(over.clone());
++            (command_buffer.render_command_encoder(&resolving))
++                .unwrap_or_else(|error| panic!("{name}: {error}"))
++                .end_encoding();
++            assert!(
++                !through || command_buffer.wrote_memory_for_test().expect("a recording"),
++                "{name}: the copied bytes are kept for the vertex stages after the pass"
++            );
++            let mut encoder = (command_buffer.render_command_encoder(&pass(&target, None)))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            ok(encoder.set_render_pipeline_state(&reading));
++            ok(encoder.set_vertex_texture(Some(&bytes), 0));
++            ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            encoder.end_encoding();
++            run(name, &command_buffer);
++            let want = [code, 0, 0, 255].repeat((SIDE * SIDE) as usize);
++            assert!(
++                read(&target, 4) == want,
++                "{name}: the texel a vertex function read"
++            );
++        }
++    });
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 57232732d91734fb41c5ab9e12c2eecd57e27f47..b26ae742d60f7ce11f6398fb7630aba019c96c0c 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -6,12 +6,13 @@
+ //! A texture's image has the descriptor's usage plus transfer source and destination, since Metal
+ //! lets the CPU and blits reach any texture. Its home layout is the one its descriptors name, and
+ //! the image leaves it only inside a copy: general where a shader may write it, shader-read-only
+-//! where shaders only read it, the attachment layout where only render passes use it. A new image
+-//! moves from undefined to home in the upload of the next commit, ahead of every command buffer
+-//! committed after [`Device::new_texture`] returns, or ahead of its first copy; nothing
+-//! holds it until then, so a texture released first is freed at once. A heap texture placed over
+-//! another resource's bytes is the exception: its first use moves it, in the command stream
+-//! (`crate::alias`).
++//! where shaders only read it, the attachment layout where only render passes use it, and, on a
++//! device without the attachment feedback loop, general for every colour a render pass may take as
++//! its own input (`crate::render_pass`). A new image moves from undefined to home in the upload of
++//! the next commit, ahead of every command buffer committed after [`Device::new_texture`] returns,
++//! or ahead of its first copy; nothing holds it until then, so a texture released first is freed at
++//! once. A heap texture placed over another resource's bytes is the exception: its first use moves
++//! it, in the command stream (`crate::alias`).
+ //!
+ //! A texture the runtime places (a new texture of [`Device::new_texture`] or
+ //! [`Device::new_texture_for_views`]) reads zero until written:
+@@ -698,8 +699,9 @@ pub(crate) struct Image {
+     home: vk::ImageLayout,
+     /// A draw may read an attachment of its own pass through a texture over the image (a colour
+     /// render target not in place over a buffer, on a device that reads attachments; its home is
+-    /// general where it has a storage view, shader-read-only where shaders read it, else the
+-    /// attachment layout): each such texture has a second element of the sampled-texture array, at its index plus
++    /// general where it has a storage view or is its pass's own input (`crate::render_pass`),
++    /// shader-read-only where shaders read it, else the attachment layout): each such texture has
++    /// a second element of the sampled-texture array, at its index plus
+     /// [`TEXTURES`](crate::floor::TEXTURES). Through the attachment feedback loop the image has
+     /// the feedback usage and the element names the feedback layout, which a pass moves the whole
+     /// image to from its home, and back, for a draw that reads it; on a device without the loop
+@@ -3064,9 +3066,9 @@ impl Plan {
+     /// `RGB10A8_2P_XR10` alpha plane's byte in every lane, of which the texture's sites take
+     /// those its swizzle reads alpha into, the translator's `lower::texture::extended_unorm`);
+     /// where a pass renders it, of the color attachment usage; at home in the attachment feedback
+-    /// layout, of its usage, under `plane_loop`, else shader-read-only where shaders read it and
+-    /// the attachment layout where they do not; cleared in its move home, and no other view or
+-    /// use.
++    /// layout, of its usage, under `plane_loop`, else in the general layout, with the input
++    /// attachment usage, under `plane_inputs`, else shader-read-only where shaders read it and the
++    /// attachment layout where they do not; cleared in its move home, and no other view or use.
+     fn second_plane(&self, format: vk::Format, components: vk::ComponentMapping) -> Plan {
+         let render = self.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
+         let looped = render && self.plane_loop;
+@@ -3095,8 +3097,8 @@ impl Plan {
+             storage_reads: false,
+             home: match (looped, self.read, inputs) {
+                 (true, _, _) => vk::ImageLayout::ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
+-                (false, true, _) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+-                (false, false, true) => vk::ImageLayout::GENERAL,
++                (false, _, true) => vk::ImageLayout::GENERAL,
++                (false, true, false) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                 (false, false, false) => vk::ImageLayout::ATTACHMENT_OPTIMAL,
+             },
+             extended: false,
+@@ -4330,8 +4332,11 @@ fn planned(
+     // pass object whose one subpass takes each as its input attachment too (`crate::render_pass`,
+     // the own inputs form): a colour render target's image takes the input attachment usage where
+     // its query makes the image with it, at home in the general layout, the one such a pass
+-    // renders it in, in place of the attachment layout. Else a pass that attaches it takes the no
+-    // inputs form.
++    // renders it in, in place of the attachment layout, and of the shader-read-only one too, which
++    // each pass would move it out of and back: a pass that moves none needs no barrier the vertex
++    // stages after it wait for (`crate::unseen`), and an image of that home has no storage usage,
++    // which is what a device compresses none of, not the layout. Else a pass that attaches it
++    // takes the no inputs form.
+     let input = vk::ImageUsageFlags::INPUT_ATTACHMENT;
+     let inputs = !core.feedback_loop
+         && properties.is_some()
+@@ -4341,9 +4346,7 @@ fn planned(
+         && takes(&ask(&with(image_usage | input)));
+     if inputs {
+         image_usage |= input;
+-        if plan.home == vk::ImageLayout::ATTACHMENT_OPTIMAL {
+-            plan.home = vk::ImageLayout::GENERAL;
+-        }
++        plan.home = vk::ImageLayout::GENERAL;
+     }
+     // Under unified image layouts every image is at home in the general layout (`Core::home`).
+     plan.home = core.home(plan.home);
+@@ -7962,6 +7965,14 @@ pub(crate) trait TextureObject {
+             .is_some_and(|image| image.usage.contains(vk::ImageUsageFlags::INPUT_ATTACHMENT))
+     }
+ 
++    /// Whether a pass renders it where it is at home, and so moves it nowhere: a shader-read
++    /// texture's image is at home in a layout no pass renders it in but where a pass takes it as
++    /// its own input ([`takes_input`](Self::takes_input)).
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    fn renders_at_home(&self) -> bool {
++        self.object().imaged().home != vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
++    }
++
+     /// Its element of set 1's sampled-image array: its index, where it holds one, still owns it
+     /// and its image has a sampled view. The runtime's own kernel reads a multisample texture's
+     /// samples through it (`crate::blit`'s sample copies), its image at home.
+@@ -8779,6 +8790,21 @@ pub(crate) trait TextureObject {
+         }
+     }
+ 
++    /// Whether its bytes are reached through it and its views alone, by its
++    /// [`hazard_id`](Self::hazard_id) (`crate::unseen`), and whether they lie in a heap, where
++    /// another placement's may meet them (`crate::alias`): `None` for one over a buffer or in a
++    /// surface's memory, which every texture of the surface reaches.
++    fn bytes_alone(&self) -> Option<bool> {
++        if self.object().named.is_some() {
++            return None;
++        }
++        match &self.object().image_of()?._under {
++            None => Some(false),
++            Some(Under::Heap { .. }) => Some(true),
++            Some(Under::Buffer { .. } | Under::Surface { .. }) => None,
++        }
++    }
++
+     /// Of a texture in place over a buffer, the memory a command reaches through it, as the
+     /// copies over buffers track it (`crate::over`): its buffer's, whole, as for
+     /// [`hazard_id`](Self::hazard_id); `None` for any other texture.
+diff --git a/crates/metal2vulkan-runtime/src/unseen.rs b/crates/metal2vulkan-runtime/src/unseen.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..30ba44619becb13f68f698cf4f320bff0ed00191
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/unseen.rs
+@@ -0,0 +1,205 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! What the commands of a segment wrote that a vertex function may not see yet: the fact a render
++//! pass's first barrier, and a dispatch's after a render pass, are as narrow as.
++//!
++//! A tile-based GPU runs a pass's vertex work on one unit and its fragments on another, so the
++//! vertex work of a pass can run while the fragments of the pass before it do, unless a barrier
++//! between them makes it wait. One that orders every command before every command
++//! ([`Reach::Commands`]) does, and Metal has none such: it orders a pass after another by the
++//! textures the two share, at the stages that touch them, and passes of one frame share the
++//! texture the first renders and a fragment function of the second samples.
++//!
++//! So the runtime keeps, since the last barrier that reached every command, the textures the
++//! passes and the dispatches wrote, and whether they wrote anything else. Where they did not, the
++//! next pass's first barrier orders everything before it before the pass's fragments alone
++//! ([`Reach::Fragments`]), and a dispatch after a pass's end orders it before the dispatches alone
++//! ([`Reach::Compute`]). Neither reaches a vertex stage, and no write before them can matter to one
++//! but through a texture it reads, so the writes stay here, and a draw whose vertex stages may
++//! read one of them, or may write what an earlier command still reads, has a barrier that reaches
++//! every command before it, which ends a rendering that has begun
++//! (`RenderCommandEncoder::vertex_waits`). What else a vertex stage reads, its buffers, indices and
++//! indirect arguments, is memory no such command wrote.
++//!
++//! A texture over a buffer, or in a surface's memory, counts as memory: what else lies there is
++//! read under another name. One placed in a heap is kept by name, though another placement may lie
++//! over its bytes (`crate::alias`). What a command wrote there is nothing to that one, which holds
++//! undefined contents until a write of its own, kept here in its turn; but a program may read it
++//! all the same, so while a placed texture is here a draw whose vertex stages read a placement
++//! whose bytes another's meet waits too ([`Unseen::placed`]). A barrier that reaches every command,
++//! a segment's end among them, starts over, so nothing is here at a command buffer's start.
++
++use crate::command::Owed;
++use crate::record::Reach;
++
++/// The most textures kept by name; past them the writes count as memory. The passes of a frame of
++/// iOS's write a few tens.
++const MOST: usize = 64;
++
++/// What was written since the last barrier that reached every command.
++#[derive(Debug, Default)]
++pub(crate) struct Unseen {
++    /// The hazard id (`Texture::hazard_id`) of each texture written.
++    textures: Vec<u32>,
++    /// One of them is placed in a heap.
++    placed: bool,
++    /// Something else was.
++    memory: bool,
++    /// A render pass's first barrier since then left its vertex stages out.
++    narrowed: bool,
++}
++
++impl Unseen {
++    /// A barrier reached every command: every write before it is seen.
++    pub(crate) fn seen(&mut self) {
++        self.textures.clear();
++        (self.placed, self.memory, self.narrowed) = (false, false, false);
++    }
++
++    /// A render pass's first barrier reaches its fragments alone.
++    pub(crate) fn narrowed(&mut self) {
++        self.narrowed = true;
++    }
++
++    /// A command wrote the texture of hazard id `texture`: memory that is reached as a texture
++    /// alone, its own or, where `placed`, its heap's.
++    pub(crate) fn texture(&mut self, texture: u32, placed: bool) {
++        self.placed |= placed;
++        if self.textures.contains(&texture) {
++            return;
++        }
++        match self.textures.len() < MOST {
++            true => self.textures.push(texture),
++            false => self.memory(),
++        }
++    }
++
++    /// A command wrote anything else.
++    pub(crate) fn memory(&mut self) {
++        self.memory = true;
++    }
++
++    /// Whether nothing but textures was written, so a barrier may leave the vertex stages out.
++    pub(crate) fn textures_alone(&self) -> bool {
++        !self.memory
++    }
++
++    /// Whether the vertex stages of the pass that records wait for the commands before it: no
++    /// barrier left them out since the last one that reached every command.
++    pub(crate) fn vertices_wait(&self) -> bool {
++        !self.narrowed
++    }
++
++    /// Whether one of the textures is placed in a heap, whose bytes another placement's may meet.
++    pub(crate) fn placed(&self) -> bool {
++        self.placed
++    }
++
++    /// Whether the texture of hazard id `texture` is.
++    pub(crate) fn holds(&self, texture: u32) -> bool {
++        self.textures.contains(&texture)
++    }
++
++    /// What a render pass's first barrier reaches, `owed` what the commands before it owe: the
++    /// pass's fragments alone after a pass or a compute encoder that wrote textures alone; every
++    /// command after anything else, a command that owes nothing among it, which may be one this
++    /// does not keep the writes of.
++    pub(crate) fn pass(&self, owed: Option<Owed>) -> Reach {
++        match owed {
++            Some(Owed::PassEnd | Owed::EncoderEnd) if self.textures_alone() => Reach::Fragments,
++            _ => Reach::Commands,
++        }
++    }
++
++    /// What a barrier that reaches `reach` is recorded as where it pays one owed after a render
++    /// pass, which orders the pass before what follows it whatever pays it: for dispatches, every
++    /// command before every later dispatch, where textures alone were written; else every
++    /// command.
++    pub(crate) fn after_pass(&self, reach: Reach) -> Reach {
++        match reach {
++            Reach::Dispatches { indirect } if self.textures_alone() => Reach::Compute { indirect },
++            Reach::Host => Reach::Host,
++            _ => Reach::Commands,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{Unseen, MOST};
++    use crate::command::Owed;
++    use crate::record::Reach;
++
++    /// Passes and dispatches that write textures alone leave a pass's first barrier to its
++    /// fragments and a dispatch's after a pass to the dispatches; a write of anything else, or a
++    /// cause that is not their end, does not.
++    #[test]
++    fn only_writes_of_textures_narrow_a_barrier() {
++        let mut unseen = Unseen::default();
++        for owed in [Owed::PassEnd, Owed::EncoderEnd] {
++            unseen.seen();
++            unseen.texture(7, false);
++            assert!(matches!(unseen.pass(Some(owed)), Reach::Fragments));
++            unseen.memory();
++            assert!(matches!(unseen.pass(Some(owed)), Reach::Commands));
++            // A texture written after it takes nothing back.
++            unseen.texture(8, false);
++            assert!(matches!(unseen.pass(Some(owed)), Reach::Commands));
++        }
++        unseen.seen();
++        for owed in [
++            None,
++            Some(Owed::Unbound),
++            Some(Owed::ArenaPiece),
++            Some(Owed::Other),
++        ] {
++            assert!(matches!(unseen.pass(owed), Reach::Commands));
++        }
++        for indirect in [false, true] {
++            let reach = Reach::Dispatches { indirect };
++            assert!(
++                matches!(unseen.after_pass(reach), Reach::Compute { indirect: i } if i == indirect)
++            );
++        }
++        assert!(matches!(
++            unseen.after_pass(Reach::Commands),
++            Reach::Commands
++        ));
++        assert!(matches!(unseen.after_pass(Reach::Host), Reach::Host));
++        unseen.memory();
++        let reach = Reach::Dispatches { indirect: true };
++        assert!(matches!(unseen.after_pass(reach), Reach::Commands));
++    }
++
++    /// Every texture written since the last barrier that reached every command is kept, through
++    /// the barriers that did not; past the most kept, the writes count as memory.
++    #[test]
++    fn the_textures_written_are_kept_until_every_command_sees_them() {
++        let mut unseen = Unseen::default();
++        assert!(unseen.vertices_wait());
++        for id in (0..MOST as u32).chain(0..4) {
++            unseen.texture(id, false);
++        }
++        unseen.narrowed();
++        assert!(!unseen.vertices_wait() && unseen.textures_alone());
++        assert!(unseen.holds(0) && unseen.holds(MOST as u32 - 1) && !unseen.holds(MOST as u32));
++        unseen.texture(MOST as u32, false);
++        assert!(!unseen.textures_alone());
++        unseen.seen();
++        assert!(unseen.textures_alone() && unseen.vertices_wait() && !unseen.holds(0));
++    }
++
++    /// A placed texture narrows a barrier as another does, and is known for one until every
++    /// command sees it, kept by name before or not.
++    #[test]
++    fn a_placed_texture_is_known_until_every_command_sees_it() {
++        let mut unseen = Unseen::default();
++        unseen.texture(7, false);
++        assert!(!unseen.placed());
++        unseen.texture(7, true);
++        unseen.texture(8, false);
++        assert!(unseen.placed() && unseen.textures_alone());
++        assert!(matches!(unseen.pass(Some(Owed::PassEnd)), Reach::Fragments));
++        unseen.seen();
++        assert!(!unseen.placed());
++    }
++}
+diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
+index 342831c7592b2fccccd41695590bf7ff36074b90..09ff3df3d8fef8a83846ba1bbc6ef71a57a4c03b 100644
+--- a/crates/metal2vulkan/src/cache/codec.rs
++++ b/crates/metal2vulkan/src/cache/codec.rs
+@@ -1134,7 +1134,7 @@ codec_struct! {
+         position_depth, coverage_loop, color_writes, rounded_colors, primitive_inputs,
+         early_fragment_tests, extended_range_colors, extended_unorm_colors, unattached_colors,
+         sample_mask,
+-        rotated_colors, rotated_factors, rotated_blends, decoded_fetches,
++        rotated_colors, rotated_factors, rotated_blends, decoded_fetches, kept_colors,
+         texture_write_rounding, uniform_outputs, uniform_inputs, instanced_attributes,
+         half_blend_colors, half_fast_colors, float_blend_colors, zero_indices,
+         word_colors, alpha_in_red_colors, alpha_test, depth_compares,
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 68fdad10e3ddd922b8e62fe6010cdb214bedb170..cb635c5f345b292c1224895ddfcfd6f22f4d3823 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2477;
++pub const SEMANTICS_VERSION: u32 = 2479;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+@@ -70,7 +70,7 @@ pub const SEMANTICS_VERSION: u32 = 2477;
+ /// re-typed in an encoded type, its `codec` body or its `envelope`. A variant removed while its tag
+ /// stays unused needs no bump: an entry holding it fails to decode, which is a miss. The commit that
+ /// bumps it says what changed; this comment keeps no history.
+-pub const ARTIFACT_FORMAT_VERSION: u32 = 633;
++pub const ARTIFACT_FORMAT_VERSION: u32 = 634;
+ 
+ /// The version of what this crate gives a runtime for the runs of a compiled pipeline, beside the
+ /// compile: the device a run opens and what it enables, the Vulkan and Metal vocabularies a runtime
+diff --git a/crates/metal2vulkan/src/error/mod.rs b/crates/metal2vulkan/src/error/mod.rs
+index 72ace62129cd96ccfb23a9f175f8fa4a6d647a01..de6137a6f632f4f655096badbddc47d1e40bfca3 100644
+--- a/crates/metal2vulkan/src/error/mod.rs
++++ b/crates/metal2vulkan/src/error/mod.rs
+@@ -721,8 +721,8 @@ pub enum Feature {
+     /// Threadgroup memory above the device limit.
+     ThreadgroupMemorySize,
+     /// Threadgroup memory that reads zero until the program writes it, on
+-    /// `Device::from_queries`' profile: a null initializer of each `Workgroup` variable that holds
+-    /// it, which needs `shaderZeroInitializeWorkgroupMemory`.
++    /// `Device::from_queries`' profile without `shaderZeroInitializeWorkgroupMemory`, which a null
++    /// initializer of each `Workgroup` variable that holds it needs.
+     ZeroedThreadgroupMemory,
+     /// `coherent(device)` accesses (Vulkan memory model).
+     CoherentMemory,
+diff --git a/crates/metal2vulkan/src/lower/access/local.rs b/crates/metal2vulkan/src/lower/access/local.rs
+index 5b1b1dcc32db5f9ac1ea4c93e44b483bc559054d..3f4bd667e4fcfb42713a17d5b425e9cecb7ea2d1 100644
+--- a/crates/metal2vulkan/src/lower/access/local.rs
++++ b/crates/metal2vulkan/src/lower/access/local.rs
+@@ -124,6 +124,7 @@ use crate::device::requirements::VkFeature;
+ use crate::error::{AccessCause, Capability, Error, Feature, Limit, LowerFamily, Unsupported};
+ use crate::lower::emit::EmitCx;
+ use crate::lower::select::{Plan, SelectCx};
++use crate::lower::sync::barrier::{memory_model, semantics};
+ use crate::memory::alloca::{self, DynLevel, Init, Shape, Step, Strides, TypedPath, TypedTy};
+ use crate::memory::arena::{self, Arena, ArenaDecl, ArenaMem, TgDecl, TgShape, TgWords};
+ use crate::memory::contain;
+@@ -133,13 +134,14 @@ use crate::memory::plan::{ArenaObject, FlatShared};
+ use crate::memory::provenance::{map_entry_bytes, ConstForm, OffsetRange, PrivForm, Repr, Root};
+ use crate::pipeline::facts::RuntimeFact;
+ use crate::pipeline::sym::Stage;
+-use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
++use crate::spirv::builder::constructs::{ArmEnd, ArmFn, LoopFn, LoopSpec};
+ use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
+ use crate::spirv::error::BResult;
+ use crate::spirv::ids::{DemoteTy, GlobalId, Value as SValue};
+ use crate::spirv::ir::{
+-    BinOp, ConstBits, Constant, GlslOp, MemAccess, StorageClass, Type as SType,
++    BinOp, ConstBits, Constant, GlslOp, IoDir, MemAccess, Scope, StorageClass, Type as SType,
+ };
++use crate::spv::BuiltIn;
+ 
+ use super::emit::index_u32;
+ use super::tile::{KeptCells, KeptMem};
+@@ -517,10 +519,13 @@ pub struct LocalPlan {
+     pub typed: Vec<TypedObject>,
+     /// Each typed object's position in `typed`, so a use finds it in one search, not a scan.
+     pub positions: BTreeMap<Home, u32>,
+-    /// Whether the threadgroup arena's array and every typed threadgroup object are declared with
+-    /// a null initializer, so the function's threadgroup memory reads zero until it writes it
+-    /// ([`zero_threadgroup`]).
++    /// Whether the threadgroup arena's array and every typed threadgroup object start at zero, so
++    /// the function's threadgroup memory reads zero until it writes it ([`zero_threadgroup`]): by a
++    /// null initializer, unless `zeroed_by_threads`.
+     pub zeroed: bool,
++    /// With `zeroed`: the threadgroup's own threads write the zeros as it starts ([`emit_entry`]),
++    /// and its memory is declared with no initializer. A kernel's, a tile function's apart.
++    pub zeroed_by_threads: bool,
+ }
+ 
+ impl LocalPlan {
+@@ -742,8 +747,9 @@ fn count_and_init(
+     Ok((count, init))
+ }
+ 
+-/// Record that the function's threadgroup memory, a `Workgroup` variable, is declared with a null
+-/// initializer, so it starts at zero: `Unsupported{ZeroedThreadgroupMemory}` on a profile without
++/// Record that the function's threadgroup memory, a `Workgroup` variable, starts at zero, by a null
++/// initializer or, a kernel's, by its threads' writes ([`emit_entry`]):
++/// `Unsupported{ZeroedThreadgroupMemory}` on a profile without
+ /// `shaderZeroInitializeWorkgroupMemory`, which Vulkan requires of any initializer there.
+ fn zero_threadgroup(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+     let feature = VkFeature::ShaderZeroInitializeWorkgroupMemory;
+@@ -754,7 +760,9 @@ fn zero_threadgroup(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+         )
+         .into());
+     }
+-    cx.families.access.local.zeroed = true;
++    let by_threads = cx.stage == Stage::Kernel && !super::tile::is_tile(cx);
++    let local = &mut cx.families.access.local;
++    (local.zeroed, local.zeroed_by_threads) = (true, by_threads);
+     Ok(())
+ }
+ 
+@@ -1265,16 +1273,123 @@ fn declare_typed(mb: &mut ModuleBuilder, o: &TypedObject, zeroed: bool) -> BResu
+     mb.plain_global(class, ty, init)
+ }
+ 
++/// The entry hook of `lower::emit` for a kernel whose threads zero its threadgroup memory
++/// (`LocalPlan::zeroed_by_threads`), ahead of every other: each thread writes its share of the
++/// zeros ([`zero_share`]) and waits for the threadgroup's other threads.
++///
++/// Every thread of the workgroup runs it, the ones that return before the function's body among
++/// them (a partial threadgroup's, `dispatch::emit_entry`), so every word is written, and its
++/// barrier stands in the entry function's own straight line. A null initializer means the same
++/// zeros, which a driver writes at its own cost: ARM's for Mali takes about 140 us of a shader
++/// core for the 11 KiB of one threadgroup of 400 threads (a Mali-G925, `r54p2`), many times what
++/// the kernel takes, where the threads' own writes take a few.
++pub fn emit_entry(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<()> {
++    if !cx.plan.families.access.local.zeroed_by_threads {
++        return Ok(());
++    }
++    let decl: &crate::lower::emit::Declared = cx.decl;
++    let local = &decl.families.access.local;
++    let arena = local.tg.as_ref().and_then(|tg| tg.decl.global);
++    let shared = |(home, global): &(Home, GlobalId)| match home {
++        Home::Shared(_) => Some(*global),
++        _ => None,
++    };
++    let objects: Vec<GlobalId> = (arena.into_iter())
++        .chain(local.typed.iter().filter_map(shared))
++        .collect();
++    let Some(kernel) = decl.families.dispatch.kernel.as_ref() else {
++        return Err(cx.fail("a kernel's threadgroup memory without its declarations"));
++    };
++    let u32_ = fb.module().ty(SType::Int {
++        width: 32,
++        signed: false,
++    })?;
++    let index = (fb.module()).builtin(BuiltIn::LocalInvocationIndex, IoDir::Input, u32_)?;
++    let index = fb.module().global_value(index)?;
++    let thread = fb.load(index, MemAccess::default())?;
++    let size = kernel.running_threads(fb)?;
++    let mut threads = fb.composite_extract(size, &[0])?;
++    for axis in 1..3 {
++        let side = fb.composite_extract(size, &[axis])?;
++        threads = fb.binary(BinOp::IMul, threads, side)?;
++    }
++    for object in objects {
++        zero_share(cx, fb, object, (thread, threads))?;
++    }
++    let flags = crate::air::intrinsics::MemFlags {
++        threadgroup: true,
++        ..Default::default()
++    };
++    let order = crate::spirv::ir::MemoryOrder::AcquireRelease;
++    let sem = semantics(flags, order, memory_model(cx.plan));
++    fb.control_barrier(Scope::Workgroup, Scope::Workgroup, sem)
++}
++
++/// Write thread `thread`'s share of the zeros of `Workgroup` array `object` in a threadgroup of
++/// `threads` threads: its elements `thread`, `thread + threads` and so on, or, of an array of one
++/// array, that one's.
++fn zero_share<'c>(
++    cx: &mut EmitCx<'c>,
++    fb: &mut FunctionBuilder<'_>,
++    object: GlobalId,
++    (thread, threads): (SValue, SValue),
++) -> BResult<()> {
++    let array = |fb: &mut FunctionBuilder<'_>, ty| -> BResult<Option<_>> {
++        Ok(match *fb.module().types().get(ty)? {
++            SType::Array { elem, len, .. } => Some((elem, len)),
++            _ => None,
++        })
++    };
++    let ty = fb.module().global(object)?.pointee;
++    let Some((elem, len)) = array(fb, ty)? else {
++        return Err(cx.fail("threadgroup memory that is not an array"));
++    };
++    let inner = match cx.plan.families.access.local.typed.is_empty() {
++        true => None,
++        false => array(fb, elem)?,
++    };
++    let (elem, len) = inner.unwrap_or((elem, len));
++    let first = k32(fb, 0)?;
++    let zero = fb.module().constant(Constant::Null { ty: elem })?;
++    let zero = fb.module().const_value(zero)?;
++    let len = fb.module().const_value(len)?;
++    let base = fb.module().global_value(object)?;
++    let coherence = crate::lower::sync::memory_model::coherence(cx.plan);
++    let u32_ = fb.value_ty(thread)?;
++    let next = fb.local_var(u32_, None)?;
++    let next = fb.var_ptr(next)?;
++    fb.store(next, thread, MemAccess::default())?;
++    let body: LoopFn<'_, EmitCx<'c>> = Box::new(move |fb, cx, lc| {
++        let at = fb.load(next, MemAccess::default())?;
++        let done = fb.binary(BinOp::UGreaterThanEqual, at, len)?;
++        let exit: ArmFn<'_, EmitCx<'c>> = Box::new(move |fb, _| {
++            lc.break_(fb)?;
++            Ok(ArmEnd::Exits)
++        });
++        fb.if_(cx, done, exit, None)?;
++        let element = match inner {
++            Some(_) => fb.access_chain(base, &[first, at])?,
++            None => fb.access_chain(base, &[at])?,
++        };
++        let access = coherence.access(fb, MemAccess::default(), true)?;
++        fb.store(element, zero, access)?;
++        let after = fb.binary(BinOp::IAdd, at, threads)?;
++        fb.store(next, after, MemAccess::default())
++    });
++    fb.loop_(cx, LoopSpec::default(), body)
++}
++
+ /// Declare the arenas and typed objects the plan uses.
+ pub fn declare(mb: &mut ModuleBuilder, plan: &Plan) -> BResult<LocalDecl> {
+     let p = &plan.families.access.local;
++    let null = p.zeroed && !p.zeroed_by_threads;
+     let mut typed = Vec::with_capacity(p.typed.len());
+     for o in &p.typed {
+-        typed.push((o.home, declare_typed(mb, o, p.zeroed)?));
++        typed.push((o.home, declare_typed(mb, o, null)?));
+     }
+     Ok(LocalDecl {
+         tg: match &p.tg {
+-            Some(shape) => Some(arena::declare_threadgroup(mb, shape, p.zeroed)?),
++            Some(shape) => Some(arena::declare_threadgroup(mb, shape, null)?),
+             None => None,
+         },
+         private: match p.private {
+diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
+index 3f163a43cb111ca7074c11f79417db1537c9fa7a..55fd3fffe98716cc3652c8bb9be2898c79e7179c 100644
+--- a/crates/metal2vulkan/src/lower/emit.rs
++++ b/crates/metal2vulkan/src/lower/emit.rs
+@@ -1677,6 +1677,8 @@ pub fn emit_module(e: &Entry, plan: &Plan, m: &mut Meter) -> Result<Emitted, Err
+                 .begin_hooks(&fb)
+                 // The push fields, the floor's tail folded into them (`EmitCx::fold_tail`).
+                 .and_then(|()| em.cx.load_push_fields(&mut fb))
++                // A kernel's threadgroup memory starts at zero, which its threads write first.
++                .and_then(|()| access::local::emit_entry(&mut em.cx, &mut fb))
+                 .and_then(|()| dispatch::emit_entry(&mut em.cx, &mut fb))
+                 // What the invocation draws before any hook reads an index.
+                 .and_then(|()| stage_io::emit_draw_entry(&mut em.cx, &mut fb))
+diff --git a/crates/metal2vulkan/src/lower/fragment/input.rs b/crates/metal2vulkan/src/lower/fragment/input.rs
+index 52b3e3ca3be5d63474f6dbd0a9246fc2acd3bee7..4c4c3ba1d75efe36d63cbc6745906b2c21f662ca 100644
+--- a/crates/metal2vulkan/src/lower/fragment/input.rs
++++ b/crates/metal2vulkan/src/lower/fragment/input.rs
+@@ -156,6 +156,17 @@ pub(crate) fn texel(
+     fb.read(img, origin, &ops, TexelMemory::PRIVATE)
+ }
+ 
++/// The texel of color `color`, read in place or through the element its word names, as the read of
++/// the function's own `[[color(color)]]` parameter takes it before its conversion
++/// (`StageIoPlan::kept`).
++pub(crate) fn kept_texel<'c>(
++    cx: &mut EmitCx<'c>,
++    fb: &mut FunctionBuilder<'_>,
++    color: u32,
++) -> BResult<SValue> {
++    super::color::input_texel(cx, fb, color)
++}
++
+ /// A `[[color(color)]]` read's texel, in place where `word` (its pushed word) says so: color
+ /// `color`'s input attachment's texel ([`texel`]), where `alpha_in_red` as Metal's `(0, 0, 0, a)`
+ /// of an `A8Unorm` attachment whose image holds alpha in red, its signed texel's bits as `uint`s
+diff --git a/crates/metal2vulkan/src/lower/stage_io/mod.rs b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+index f2de40dfa11fbd97c1532984d5781a6b9de45714..eba19855df8d0a553931d334043a85df43ef237f 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+@@ -393,6 +393,10 @@ pub struct StageIoPlan {
+     /// The color outputs a fragment function compiled under `LoweringInputs::zeroed_colors`
+     /// stores zero to at every return, one per such color.
+     pub zeroed: Vec<Link>,
++    /// The color outputs a fragment function compiled under `LoweringInputs::kept_colors` stores
++    /// the texel it reads to at every return, by color: those it reads in place and returns
++    /// nothing for.
++    pub kept: Vec<(u32, Link)>,
+     /// The varying objects a vertex function compiled under `LoweringInputs::widened_varyings`
+     /// declares wider than it writes them: [`store`] writes the value's lanes and 0 in every lane
+     /// past them.
+@@ -2029,6 +2033,12 @@ pub fn emit_return(
+         let zero = ops::splat(fb, link.form, 0)?;
+         store(cx, fb, link, zero)?;
+     }
++    // The colors it reads in place and returns nothing for, each stored as it is.
++    let kept = cx.plan.families.stage_io.kept.clone();
++    for (color, link) in &kept {
++        let texel = crate::lower::fragment::input::kept_texel(cx, fb, *color)?;
++        store(cx, fb, link, texel)?;
++    }
+     if let Some(i) = point {
+         let g = global(cx, i)?;
+         let p = fb.module().global_value(g)?;
+diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+index ec65750882cb3cf83fc6e22aa1af7e30272fb40c..6d9eb3301f1a375d202dae0f67afbef8a4f0ec10 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -1060,28 +1060,71 @@ fn zeroed_output(
+             limits.max_fragment_output_attachments,
+         ));
+     }
++    let Some(class) = crate::metal::format::sampled_type(format) else {
++        return Err(refuse(StageIoCause::ZeroedColorFormat));
++    };
++    let link = whole_color(cx, color, class)?;
++    cx.families.stage_io.zeroed.push(link);
++    Ok(())
++}
++
++/// Plan the texel a fragment function compiled under `LoweringInputs::kept_colors` stores to each
++/// color it reads in place (`FragmentPlan::in_place_colors`) and returns nothing for, at every
++/// return (`StageIoPlan::kept`): the read's own, so that of the attachment's copy where a draw's
++/// words name one. Its interface lists the output and the color (`StageIo::kept_colors`), so link
++/// gives the attachment a write of every channel. None for a function with a second output, beside
++/// which Vulkan takes one color attachment alone, and one whose stencil output is drawn by bits,
++/// which writes no color.
++fn kept_outputs(cx: &mut SelectCx<'_>) -> Result<(), Error> {
++    let sp = &cx.families.stage_io;
++    let color = |o: &IoVariable| match o.role {
++        IoRole::Color { attachment, index } => Some((attachment, index)),
++        _ => None,
++    };
++    let returned: Vec<(u32, u32)> = sp.interface.outputs.iter().filter_map(color).collect();
++    if sp.stencil_bits.is_some() || returned.iter().any(|&(_, index)| index != 0) {
++        return Ok(());
++    }
++    let limit = cx.profile.fields().limits.max_fragment_output_attachments;
++    let kept: Vec<u32> = (cx.families.fragment.in_place_colors.keys().copied())
++        .filter(|color| cx.inputs.kept_colors.contains(color) && *color < limit)
++        .filter(|color| !returned.iter().any(|(written, _)| written == color))
++        .filter(|color| !cx.inputs.dropped_colors.contains(color))
++        .collect();
++    for color in kept {
++        let Some(&class) = cx.families.fragment.inputs.get(&color) else {
++            return Err(cx.invariant("a color read in place without its input attachment"));
++        };
++        let link = whole_color(cx, color, class)?;
++        let sp = &mut cx.families.stage_io;
++        sp.interface.kept_colors.insert(color);
++        sp.kept.push((color, link));
++    }
++    Ok(())
++}
++
++/// Declare the fragment function's output variable at color attachment `color`, of numeric class
++/// `class` and four lanes, which no output of its own names: its interface lists it as the color's
++/// output, and the map of the attachment's color writes as a written attachment's.
++fn whole_color(
++    cx: &mut SelectCx<'_>,
++    color: u32,
++    class: crate::pipeline::sym::SampledType,
++) -> Result<Link, Error> {
+     use crate::pipeline::sym::SampledType;
+-    let (numeric, held) = match crate::metal::format::sampled_type(format) {
+-        Some(SampledType::Float) => (
++    let word = Held::Int {
++        bits: 32,
++        container: 32,
++    };
++    let (numeric, held) = match class {
++        SampledType::Float => (
+             IoNumeric::Float,
+             Held::Float(crate::lower::arith::FloatFmt::F32),
+         ),
+-        Some(SampledType::Uint) => (
+-            IoNumeric::Uint,
+-            Held::Int {
+-                bits: 32,
+-                container: 32,
+-            },
+-        ),
+-        Some(SampledType::Sint) => (
+-            IoNumeric::Sint,
+-            Held::Int {
+-                bits: 32,
+-                container: 32,
+-            },
+-        ),
++        SampledType::Uint => (IoNumeric::Uint, word),
++        SampledType::Sint => (IoNumeric::Sint, word),
+         // A 64-bit color format (`RG32Uint` read as one `ulong`) is no attachment's.
+-        Some(SampledType::Uint64) | None => return Err(refuse(StageIoCause::ZeroedColorFormat)),
++        SampledType::Uint64 => return Err(refuse(StageIoCause::ZeroedColorFormat)),
+     };
+     let form = Form { held, lanes: 4 };
+     let io = IoType {
+@@ -1090,11 +1133,8 @@ fn zeroed_output(
+         source_bits: 32,
+     };
+     if let Some(rules) = cx.inputs.color_writes.get(&color).copied() {
+-        cx.families
+-            .stage_io
+-            .interface
+-            .color_writes
+-            .insert(color, rules);
++        let io = &mut cx.families.stage_io.interface;
++        io.color_writes.insert(color, rules);
+     }
+     let key = VaryingKey::color(color, 0);
+     let sp = &mut cx.families.stage_io;
+@@ -1110,13 +1150,12 @@ fn zeroed_output(
+             ty: io,
+         },
+     );
+-    sp.zeroed.push(Link {
++    cx.descriptors.color_attachments = cx.descriptors.color_attachments.saturating_add(1);
++    Ok(Link {
+         object,
+         place: Place::Whole,
+         form,
+-    });
+-    cx.descriptors.color_attachments = cx.descriptors.color_attachments.saturating_add(1);
+-    Ok(())
++    })
+ }
+ 
+ /// Plan output `index` of a vertex function compiled under `LoweringInputs::amplification_draws`
+@@ -2902,6 +2941,10 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+         }
+         return Ok(());
+     }
++    // Only now is every color the function reads in place known.
++    if cx.stage == Stage::Fragment {
++        kept_outputs(cx)?;
++    }
+     // Buffer writes and atomics in a vertex or fragment function need the stage's store feature
+     // (the requirement derivation adds it for every such store; refuse it here with its name).
+     // Vulkan's stage store features name no task or mesh stage, and the emulation runs object
+diff --git a/crates/metal2vulkan/src/pipeline/api_tests.rs b/crates/metal2vulkan/src/pipeline/api_tests.rs
+index 9ff1d2cfa67366f32603190908d8cbdb80bab2f0..c492be153033f28c722bf296251a56c072df7109 100644
+--- a/crates/metal2vulkan/src/pipeline/api_tests.rs
++++ b/crates/metal2vulkan/src/pipeline/api_tests.rs
+@@ -283,6 +283,7 @@ mod serde_round_trips {
+             two_plane_handles: true,
+             input_attachments: BTreeMap::from([(0, SampledType::Float), (2, SampledType::Uint)]),
+             tile_image_attachments: true,
++            kept_colors: BTreeSet::from([0]),
+             texture_rows: true,
+         });
+     }
+diff --git a/crates/metal2vulkan/src/pipeline/artifact.rs b/crates/metal2vulkan/src/pipeline/artifact.rs
+index 1e002e58e1149ec24c3765b57e8cf65d2bd9d664..0eace898d6f37b3e13192451aa032225df158d0d 100644
+--- a/crates/metal2vulkan/src/pipeline/artifact.rs
++++ b/crates/metal2vulkan/src/pipeline/artifact.rs
+@@ -229,7 +229,8 @@ pub struct ModuleStats {
+     pub instructions: u64,
+     /// Structured constructs: selection, switch and loop headers.
+     pub constructs: u32,
+-    /// Loops. The structurizer makes none of its own, so this is the input's own loop count.
++    /// Loops: the input's own, the structurizer makes none, and one for each piece of a kernel's
++    /// threadgroup memory, in which its threads zero it.
+     pub loops: u32,
+     /// Whether the module is inert: it holds no loop, and no instruction of any of its functions
+     /// writes memory other than an invocation's own and its workgroup's (`Function`, `Private`
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index 7df8faaa6a70c6e68c04f4198e0c3025f154d130..4a95c59ce6dbc5a3d2792e85181a82b153137b45 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -618,6 +618,30 @@ pub(crate) fn input_attachments(
+     out
+ }
+ 
++/// The colors of `inputs` ([`input_attachments`]'s of a render pipeline whose color attachments
++/// are `colors` on `p`) a fragment function may store as it read them
++/// (`LoweringInputs::kept_colors`): those whose image holds the pixel format's own channels in
++/// their order and one plane, so the input's texel written back is the attachment's. None without
++/// `independentBlend`, where the attachment would take the blend of another.
++pub(crate) fn kept_colors(
++    inputs: &BTreeMap<u32, crate::pipeline::sym::SampledType>,
++    colors: &[Option<ColorAttachmentDescriptor>],
++    p: &DeviceProfile,
++) -> BTreeSet<u32> {
++    if !p.fields().fragment.independent_blend {
++        return BTreeSet::new();
++    }
++    let own_channels = |color: &u32| {
++        let attachment = colors.get(*color as usize).copied().flatten();
++        attachment.is_some_and(|c| {
++            !(metal::format::extended_unorm(c.pixel_format)
++                || metal::format::rotated_channels(c.pixel_format)
++                || metal::format::alpha_in_red(c.pixel_format, p))
++        })
++    };
++    inputs.keys().copied().filter(own_channels).collect()
++}
++
+ /// The word attachments the fragment stage `fragment` writes through output variables of
+ /// dual-source index 0 in a render pipeline whose color attachments are `colors` (covering by
+ /// alpha where `alpha_to_coverage`) on `p`: [`word_colors`]'s, for those attachments.
+diff --git a/crates/metal2vulkan/src/pipeline/compile.rs b/crates/metal2vulkan/src/pipeline/compile.rs
+index cb4e90ae5a1a2ceac41bdd3120954d3475fa28c0..07e3d8662f2a1bc01b7fcdce8690e8ad44caf21b 100644
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -166,6 +166,10 @@ pub struct FragmentPass<'a> {
+     /// a render descriptor, set by the compile layer from the vertex function it compiled; past
+     /// the object and mesh functions' windows for a mesh pipeline's.
+     pub(crate) push_base: u32,
++    /// No state of the pipeline reads, changes or combines an output beside its attachment's own:
++    /// no alpha to coverage, no alpha to one, which would store 1 over the alpha of a colour read
++    /// and not returned, and no logic operation (`LoweringInputs::kept_colors`).
++    pub(crate) plain_outputs: bool,
+ }
+ 
+ impl<'a> From<&'a RenderPipelineDescriptor> for FragmentPass<'a> {
+@@ -184,6 +188,9 @@ impl<'a> From<&'a RenderPipelineDescriptor> for FragmentPass<'a> {
+                 .flatten(),
+             depth_compare_clamp_mask: d.private.fragment_depth_compare_clamp_mask,
+             push_base: 0,
++            plain_outputs: !d.alpha_to_coverage
++                && !d.alpha_to_one
++                && !d.private.logic_operation_enabled,
+         }
+     }
+ }
+@@ -201,6 +208,7 @@ impl<'a> From<&'a MeshPipelineDescriptor> for FragmentPass<'a> {
+             alpha_test: None,
+             depth_compare_clamp_mask: 0,
+             push_base: crate::lower::push::MESH_END,
++            plain_outputs: !d.alpha_to_coverage && !d.alpha_to_one,
+         }
+     }
+ }
+@@ -2502,6 +2510,13 @@ pub(crate) fn fragment_inputs(
+             p,
+         );
+         out.tile_image_attachments = v.tile_image_attachments;
++        if d.plain_outputs && !v.tile_image_attachments {
++            out.kept_colors = crate::pipeline::color_writes::kept_colors(
++                &out.input_attachments,
++                d.color_attachments,
++                p,
++            );
++        }
+     }
+     out.rotated_colors = crate::pipeline::color_writes::rotated_colors(d.color_attachments, p);
+     out.alpha_in_red_colors =
+diff --git a/crates/metal2vulkan/src/pipeline/compile/key.rs b/crates/metal2vulkan/src/pipeline/compile/key.rs
+index e808ea9acd9db8a1119d785be4957137391cc174..32b084aa102ad16a03b34912e60ae804e5613e4d 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/key.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
+@@ -477,6 +477,10 @@ pub fn function_key(
+     if inputs.tile_image_attachments {
+         h.bytes(b"tile-image-attachments");
+     }
++    if !inputs.kept_colors.is_empty() {
++        h.bytes(b"kept-colors")
++            .bytes(format!("{:?}", inputs.kept_colors).as_bytes());
++    }
+     // Appended only when set: a function compiled without the rows form keeps its key.
+     if inputs.texture_rows {
+         h.bytes(b"texture-rows");
+diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+index eeccf4946140571d4fa4a774eb11028376580e66..cc5a0045046efbee123dde1c5af71398b1abf750 100644
+--- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
+@@ -681,6 +681,7 @@ fn the_inputs_encoding_is_the_earlier_derived_debug() {
+                 .replace(", two_plane_slots: {}", "")
+                 .replace(", two_plane_handles: false", "")
+                 .replace(", input_attachments: {}", "")
++                .replace(", kept_colors: {}", "")
+                 .replace(", tile_image_attachments: false", "")
+                 .replace(", texture_rows: false", ""),
+             "{derived}"
+diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+index 890f4f97245968637ecfdf68d69dc68ca01a9803..d419214ee503d72fa1e38c59bcb4190aaa964c86 100644
+--- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
++++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
+@@ -372,6 +372,17 @@ pub fn graphics_state(
+             None => None,
+             Some(a) => {
+                 let state = || -> Result<ColorAttachmentState, Error> {
++                    // A color the function reads in place and stores as it read it
++                    // (`StageIo::kept_colors`) takes the texel whole, whatever the mask and the
++                    // blend Metal was given for the output the function has not.
++                    if fs.is_some_and(|f| f.io.kept_colors.contains(&(index as u32))) {
++                        let usages = BTreeSet::from([FormatUsage::ColorAttachment]);
++                        return Ok(ColorAttachmentState {
++                            format: vk_format(a.pixel_format, &usages, p)?.format,
++                            write_mask: vk::ColorComponentFlags::known_bits(),
++                            blend: None,
++                        });
++                    }
+                     // A word attachment renders through the view of its word, which the function
+                     // writes whole and unblended (`color_writes::word_color`): its one component,
+                     // where the function writes the attachment and the mask keeps some of the
+diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+index b1c58cab3345d19ad286581f68f23cd8bfdeec02..836e1c8b99b28b01ef64ba74c738821a6443f3c5 100644
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -810,6 +810,19 @@ pub struct LoweringInputs {
+     /// `c`. Any other stage, and a colour past the bound, ignores it.
+     #[cfg_attr(feature = "serde", serde(default))]
+     pub input_attachments: BTreeMap<u32, SampledType>,
++    /// The colors of `input_attachments` the fragment function stores as it read them, through an
++    /// output variable of its own at every return: those it reads by a `[[color(n)]]` parameter
++    /// and returns nothing for (`StageIo::kept_colors`). The texel stored is the one there
++    /// already, so Metal's result stands; what changes is the order of the read. ARM's driver for
++    /// Mali (a Mali-G925, `r54p2`) orders an input attachment's read after the earlier writes of
++    /// the attachments its draw writes too and of no other, whatever barrier or rasterization
++    /// order the subpass states: a draw that read color 0 and wrote color 1 alone read texels from
++    /// before the draws under it, in 2x2 quads. `Device::compile_render_pipeline` lists every
++    /// color of `input_attachments` whose image is of the pixel format's own channels, in a
++    /// pipeline without alpha to coverage or a logic operation (`color_writes::kept_colors`).
++    /// Empty for any other function.
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub kept_colors: BTreeSet<u32>,
+     /// Whether the colours of `input_attachments` are read through their tile images
+     /// (`SPV_EXT_shader_tile_image`): each a `TileImageEXT` variable at `Location(c)` that a
+     /// coherent `OpColorAttachmentReadEXT` reads, where without it each is an input attachment.
+diff --git a/crates/metal2vulkan/src/pipeline/stage_io.rs b/crates/metal2vulkan/src/pipeline/stage_io.rs
+index 527ad9d95404eb3ed9514c9d6a477b4f98f55556..2b2cbf14cc7158defaf0285c02838c48fee044cd 100644
+--- a/crates/metal2vulkan/src/pipeline/stage_io.rs
++++ b/crates/metal2vulkan/src/pipeline/stage_io.rs
+@@ -214,6 +214,12 @@ pub struct StageIo {
+     /// device's sRGB decode standing for Metal's twelve-bit table.
+     #[cfg_attr(feature = "serde", serde(default))]
+     pub decoded_fetches: std::collections::BTreeSet<u32>,
++    /// The attachments the fragment function reads in place and stores as it read them, having no
++    /// output of its own there (`LoweringInputs::kept_colors`), by color index: `outputs` lists
++    /// the output variable of each, and link has its attachment take every channel of it,
++    /// unblended, whatever the pipeline's mask and blend there.
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub kept_colors: std::collections::BTreeSet<u32>,
+     /// The attachments held with their channels rotated (`LoweringInputs::rotated_colors`) that
+     /// the fragment function writes through an output variable of either dual-source index, by
+     /// color index: each such output stores Metal's channels rotated
+diff --git a/crates/metal2vulkan/src/tests/engine_fragment.rs b/crates/metal2vulkan/src/tests/engine_fragment.rs
+index 2ee0721c1e952017679ee89235cbdf079c3f404e..e4999acf7a95bbd15d1b14c7ea11cd4fb040937e 100644
+--- a/crates/metal2vulkan/src/tests/engine_fragment.rs
++++ b/crates/metal2vulkan/src/tests/engine_fragment.rs
+@@ -1596,6 +1596,125 @@ fn own_pixel_reads_take_their_colours_input_where_the_word_says_so() {
+     }
+ }
+ 
++/// A module of two fragment functions over colors 0 and 1 of the four-lane `scalar` type the
++/// source names `name`: `save` reads color 0 and returns it as color 1 alone, and `pass` returns
++/// it as both.
++fn saving_module(scalar: &str, name: &str) -> String {
++    let lanes = format!("<4 x {scalar}>");
++    format!(
++        r#"target datalayout = "e-p:64:64-i1:8:8-i8:8-i16:16-i32:32-i64:64-v128:128:128"
++target triple = "air64_v28-apple-macosx26.0.0"
++
++define <{{ {lanes} }}> @save({lanes} %below) memory(none) {{
++  %a = insertvalue <{{ {lanes} }}> poison, {lanes} %below, 0
++  ret <{{ {lanes} }}> %a
++}}
++
++define <{{ {lanes}, {lanes} }}> @pass({lanes} %below) memory(none) {{
++  %a = insertvalue <{{ {lanes}, {lanes} }}> poison, {lanes} %below, 0
++  %b = insertvalue <{{ {lanes}, {lanes} }}> %a, {lanes} %below, 1
++  ret <{{ {lanes}, {lanes} }}> %b
++}}
++
++!air.fragment = !{{!0, !1}}
++!air.version = !{{!7}}
++!air.language_version = !{{!8}}
++!air.compile_options = !{{!9}}
++!0 = !{{ptr @save, !2, !5}}
++!1 = !{{ptr @pass, !3, !5}}
++!2 = !{{!4}}
++!3 = !{{!10, !4}}
++!4 = !{{!"air.render_target", i32 1, i32 0, !"air.arg_type_name", !"{name}"}}
++!5 = !{{!6}}
++!6 = !{{i32 0, !"air.render_target", i32 0, !"air.arg_type_name", !"{name}", !"air.arg_name", !"below"}}
++!7 = !{{i32 2, i32 8, i32 0}}
++!8 = !{{!"Metal", i32 4, i32 0, i32 0}}
++!9 = !{{!"air.compile.framebuffer_fetch_enable"}}
++!10 = !{{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"{name}"}}"#
++    )
++}
++
++/// A color a fragment function reads in place and returns nothing for is stored as it was read
++/// (`LoweringInputs::kept_colors`), so that a driver that orders an input attachment's read after
++/// the writes of the attachments its draw writes alone orders this one: the interface names the
++/// color, and the pipeline gives its attachment every channel and no blend, under Metal's mask of
++/// none and Metal's blend too. A function that returns the color, one compiled without input
++/// attachments and an attachment held as another format's codes keep none.
++#[test]
++fn a_color_read_in_place_and_not_returned_is_stored_as_it_was_read() {
++    use crate::cache::VariantKey;
++    use crate::metal::{BlendFactor, ColorWriteMask};
++    use crate::pipeline::testing::llvm_assemble_text;
++    use crate::spirv::testing::check_words_valid;
++    use crate::vk::ColorComponentFlags;
++    let mut in_place = VariantKey::new();
++    in_place.input_attachments = true;
++    let Some(examples) = assemble(&engine_dir().join("../examples/runtime_examples.ll")) else {
++        return;
++    };
++    for (scalar, name, format, kept) in [
++        ("float", "float4", PixelFormat::BGRA8Unorm, true),
++        ("i32", "uint4", PixelFormat::RGBA32Uint, true),
++        ("i32", "int4", PixelFormat::RGBA16Sint, true),
++        ("float", "float4", PixelFormat::BGR10XR, false),
++    ] {
++        let mut to_ones = 0;
++        let module = match llvm_assemble_text(&saving_module(scalar, name)) {
++            Ok(bitcode) => bitcode,
++            Err(AssembleError::Missing(why)) => {
++                eprintln!("SKIPPED: {why}");
++                return;
++            }
++            Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected {name}: {why}"),
++        };
++        for stem in ["lavapipe", "intel-irisxe-anv"] {
++            let device = committed_device(stem);
++            let compile = |function: &str, variant: &VariantKey, to_one: bool| {
++                let vertex = library_function(&examples, "colored_vertex");
++                let mut d = RenderPipelineDescriptor::new(StageSource::Function(vertex));
++                let fragment = library_function(&module, function);
++                d.fragment = Some(StageSource::Function(fragment));
++                let mut below = ColorAttachmentDescriptor::new(format);
++                if scalar == "float" {
++                    below.blending_enabled = true;
++                    below.source_rgb_blend_factor = BlendFactor::One;
++                    below.destination_rgb_blend_factor = BlendFactor::One;
++                }
++                below.write_mask = ColorWriteMask::NONE;
++                d.color_attachments[0] = Some(below);
++                d.color_attachments[1] = Some(ColorAttachmentDescriptor::new(format));
++                d.alpha_to_one = to_one;
++                let p = (device.compile_render_variant(&d, variant, &Budget::standard()))
++                    .unwrap_or_else(|e| panic!("{stem}: {name} {function}: {e:?}"));
++                for m in &p.stages {
++                    check_words_valid(&m.spirv, &p.requirements, device.profile())
++                        .unwrap_or_else(|e| panic!("{stem}: {name} {function}: {e}"));
++                }
++                p.graphics.color_attachments[0].expect("color 0's state")
++            };
++            let what = format!("{stem}: {name}");
++            let state = compile("save", &in_place, false);
++            let all = ColorComponentFlags::known_bits();
++            match kept {
++                true => assert_eq!((state.write_mask, state.blend), (all, None), "{what}"),
++                false => assert!(state.write_mask.is_empty(), "{what}"),
++            }
++            let plain = compile("save", &VariantKey::new(), false);
++            assert!(plain.write_mask.is_empty(), "{what}: without inputs");
++            let returned = compile("pass", &in_place, false);
++            assert!(returned.write_mask.is_empty(), "{what}: returned");
++            // Alpha to one stores 1 over the alpha of every output, the texel read among them.
++            let features = &device.profile().fields().enabled.features;
++            if features.contains(&VkFeature::AlphaToOne) {
++                let to_one = compile("save", &in_place, true);
++                assert!(to_one.write_mask.is_empty(), "{what}: alpha to one");
++                to_ones += 1;
++            }
++        }
++        assert!(to_ones > 0, "{name}: no device with alpha to one");
++    }
++}
++
+ /// Lavapipe's committed profile with the attachment feedback loop and `VK_EXT_shader_tile_image`'s
+ /// colour read: a device the runtime lowers its render contents for under
+ /// `VariantKey::tile_image_attachments`.
+diff --git a/crates/metal2vulkan/src/tests/engine_inert.rs b/crates/metal2vulkan/src/tests/engine_inert.rs
+index 4223a222fdc70d9d731bb50db0b18727a04f4b14..a8cb028197b880cefbe722756d6f071e8d87b19c 100644
+--- a/crates/metal2vulkan/src/tests/engine_inert.rs
++++ b/crates/metal2vulkan/src/tests/engine_inert.rs
+@@ -1,8 +1,9 @@
+ //! Whether a kernel's module is inert (`ModuleStats::inert`, `spirv::verify::effects`): no loop,
+ //! and no write but to its invocations' own and its threadgroups' memory. A kernel that does
+-//! nothing, one that writes only threadgroup or private memory, and one that changes threadgroup
+-//! memory atomically are inert; one that stores or writes atomically to a device buffer is not,
+-//! and neither is one that loops, though it writes only threadgroup memory. The compiled artifact
++//! nothing and one that writes only private memory are inert; one that stores or writes atomically
++//! to a device buffer is not, and neither is one that loops, though it writes only threadgroup
++//! memory: its own loop, or the one in which its threads zero that memory
++//! (`lower::access::local::emit_entry`). The compiled artifact
+ //! states it and its encoding keeps it. `llvm-as` assembles the module; without it the test skips
+ //! visibly.
+ 
+@@ -22,9 +23,9 @@ const PROFILES: [&str; 4] = [
+ /// Each kernel and whether its module is inert.
+ const KERNELS: [(&str, bool); 7] = [
+     ("inert_empty", true),
+-    ("inert_threadgroup_store", true),
++    ("zeroes_threadgroup_store", false),
+     ("inert_private_store", true),
+-    ("inert_threadgroup_atomic", true),
++    ("zeroes_threadgroup_atomic", false),
+     ("writes_device_store", false),
+     ("writes_device_atomic", false),
+     ("loops_threadgroup_only", false),
+@@ -54,7 +55,7 @@ fn module() -> String {
+     );
+     s.push_str(&kernel("inert_empty", ""));
+     s.push_str(&kernel(
+-        "inert_threadgroup_store",
++        "zeroes_threadgroup_store",
+         &format!("{TG_WORD}  store i32 %1, ptr addrspace(3) %p, align 4\n"),
+     ));
+     s.push_str(&kernel(
+@@ -70,7 +71,7 @@ fn module() -> String {
+ ",
+     ));
+     s.push_str(&kernel(
+-        "inert_threadgroup_atomic",
++        "zeroes_threadgroup_atomic",
+         &format!("{TG_WORD}  %o = atomicrmw add ptr addrspace(3) %p, i32 1 monotonic, align 4\n"),
+     ));
+     s.push_str(&kernel(
+@@ -149,7 +150,7 @@ fn a_kernel_is_inert_where_it_loops_nowhere_and_writes_only_its_threadgroups_mem
+             assert_eq!(a.stats.inert, inert, "{what}: {:?}", a.stats);
+             assert_eq!(
+                 a.stats.loops > 0,
+-                entry.starts_with("loops"),
++                entry.contains("threadgroup"),
+                 "{what}: {:?}",
+                 a.stats
+             );
+diff --git a/crates/metal2vulkan/src/tests/engine_opencl_mode.rs b/crates/metal2vulkan/src/tests/engine_opencl_mode.rs
+index f18dd955d40ecc5f10cf16629efce9347ea61433..3d8e219829cba1a7c7190ef8a36c21dcfc2acdc2 100644
+--- a/crates/metal2vulkan/src/tests/engine_opencl_mode.rs
++++ b/crates/metal2vulkan/src/tests/engine_opencl_mode.rs
+@@ -1094,19 +1094,23 @@ fn runtime_devices() -> Vec<(String, crate::device::Device)> {
+ /// wrapper of two operands or of three, and a parameter each call site binds. Without the mode the
+ /// same AIR's flags are Metal's `mem_flags`: 1 is `mem_device` and 2 `mem_threadgroup`. Each
+ /// barrier is `OpControlBarrier(Workgroup, Workgroup, AcquireRelease | ..)` in the pipeline's
+-/// module, on every committed profile that takes threadgroup memory, under the runtime's policy.
++/// module, on every committed profile that takes threadgroup memory, under the runtime's policy. The
++/// first is the one after the threads zero the kernel's threadgroup memory.
+ #[test]
+ fn an_opencl_mode_barrier_orders_the_memory_its_opencl_flags_name() {
+     let b = Budget::standard();
+     let devices = runtime_devices();
+     let (uniform, workgroup) = (0x40, 0x100);
+     let barrier = |storage| (2, 2, storage, true);
++    let zeroed = barrier(workgroup);
+     let opencl = [
++        zeroed,
+         barrier(workgroup),
+         barrier(uniform),
+         barrier(uniform | workgroup),
+     ];
+     let metal = [
++        zeroed,
+         barrier(uniform),
+         barrier(workgroup),
+         barrier(uniform | workgroup),
+@@ -1175,8 +1179,8 @@ fn an_opencl_mode_barrier_of_a_flag_opencl_does_not_name_is_refused() {
+             .unwrap_or_else(|e| panic!("{route} without the mode: {e}"));
+         assert_eq!(
+             control_barriers(&metal.stage.spirv),
+-            [(2, 2, 0x800, true)],
+-            "{route} without the mode"
++            [(2, 2, 0x100, true), (2, 2, 0x800, true)],
++            "{route} without the mode, after the zeroed memory's"
+         );
+     }
+ }
+@@ -1207,6 +1211,7 @@ fn an_opencl_mode_simdgroup_barrier_keeps_metals_flags() {
+         let storage: Vec<u32> = (control_barriers(&p.stage.spirv).into_iter())
+             .map(|(_, _, storage, _)| storage)
+             .collect();
+-        assert_eq!(storage, [0x100], "OpenCL mode {open_cl_mode}");
++        // The zeroed memory's, then the kernel's.
++        assert_eq!(storage, [0x100, 0x100], "OpenCL mode {open_cl_mode}");
+     }
+ }
+diff --git a/crates/metal2vulkan/src/tests/engine_threadgroup_floats.rs b/crates/metal2vulkan/src/tests/engine_threadgroup_floats.rs
+index 6ebefb5fff2613b88f9d1ce8bbd2c455a6a47f15..45a12b7f27314d3cceff618096fafa895c75166e 100644
+--- a/crates/metal2vulkan/src/tests/engine_threadgroup_floats.rs
++++ b/crates/metal2vulkan/src/tests/engine_threadgroup_floats.rs
+@@ -419,8 +419,8 @@ type Case<'a> = (&'a [u8], &'a str, Spec<'a>);
+ type Spec<'a> = &'a [(SpecKey, u64)];
+ 
+ /// Each kernel through `from_queries` is of `float` words: one `Workgroup` `float` array (of 64
+-/// words for the static 64), 12 access chains into it (one a lane: 1 + 4 stored, 1 + 4 + 2
+-/// loaded), the `.floats` census names, no threadgroup check, and the exact answers.
++/// words for the static 64), 13 access chains into it (one a lane: 1 + 4 stored, 1 + 4 + 2
++/// loaded; one its threads zero it through), the `.floats` census names, no threadgroup check, and the exact answers.
+ #[test]
+ fn an_arena_of_float_accesses_is_a_float_array_through_from_queries() {
+     let Some(st) = assemble("tg_static", &static_kernel(64)) else {
+@@ -447,7 +447,7 @@ fn an_arena_of_float_accesses_is_a_float_array_through_from_queries() {
+             if entry == "tg_static" {
+                 assert_eq!(s.lengths, vec![68], "{what}: {s:?}");
+             }
+-            assert_eq!(s.chains, 12, "{what}: {s:?}");
++            assert_eq!(s.chains, 13, "{what}: {s:?}");
+             let (plan, m) = typed_module(bc, entry, &prof).expect("module");
+             let tg = plan.families.access.local.tg.as_ref().expect("an arena");
+             assert_eq!(tg.words, TgWords::Floats, "{what}");
+diff --git a/crates/metal2vulkan/src/tests/engine_zeroed_threadgroup.rs b/crates/metal2vulkan/src/tests/engine_zeroed_threadgroup.rs
+index 7c14094e1381dee9f41914696f5635b05cd9ee81..e27464573599a077b1d70cddbf023b17f562cc54 100644
+--- a/crates/metal2vulkan/src/tests/engine_zeroed_threadgroup.rs
++++ b/crates/metal2vulkan/src/tests/engine_zeroed_threadgroup.rs
+@@ -1,12 +1,12 @@
+ //! Threadgroup memory before the program writes it (`device::profile::ThreadgroupStart`).
+ //!
+-//! - Through `Device::from_queries` every `Workgroup` variable that holds a function's threadgroup
+-//!   memory has a null initializer: the arena of a declared array and a `[[threadgroup(0)]]`
++//! - Through `Device::from_queries` the threads of a kernel write zeros into every `Workgroup`
++//!   variable that holds its threadgroup memory before its body runs, and none has an initializer
++//!   (`lower::access::local::emit_entry`): the arena of a declared array and a `[[threadgroup(0)]]`
+ //!   region, whose length specialization gives, and a typed threadgroup object. A thread that
+ //!   reads its words before any thread writes them reads zero on the CPU interpreter, in both
+ //!   scheduling orders and in each of two threadgroups, and the module passes `spirv-val`.
+-//! - The emulated-SIMD-group variant of the same kernel lowers under the zero form: its arena is
+-//!   null-initialized and its exchange scratch, which the emulation writes before it reads, is not.
++//! - The emulated-SIMD-group variant of the same kernel zeroes its arena the same way.
+ //! - A profile without `shaderZeroInitializeWorkgroupMemory` refuses such a function through
+ //!   `Device::from_queries` (`Unsupported{ZeroedThreadgroupMemory}`).
+ //!
+@@ -239,7 +239,7 @@ fn run_in(m: &TypedModule, res: &Resources, order: Order) -> Result<Vec<u32>, In
+ const REGION: [(SpecKey, u64); 1] = [(SpecKey::TgLength(0), 4 * THREADS as u64)];
+ 
+ /// Through `from_queries` the arena of a declared array beside a region, and a typed threadgroup
+-/// object, are null-initialized, and every word read before the program writes it reads zero, in
++/// object, are zeroed by the kernel's threads, and every word read before the program writes it reads zero, in
+ /// both scheduling orders; the modules pass `spirv-val`.
+ #[test]
+ fn threadgroup_memory_reads_zero_until_the_program_writes_it_through_from_queries() {
+@@ -268,7 +268,7 @@ fn threadgroup_memory_reads_zero_until_the_program_writes_it_through_from_querie
+             let (plan, m) =
+                 typed_module(bc, entry, &prof).unwrap_or_else(|e| panic!("{what}: {e}"));
+             let local = &plan.families.access.local;
+-            assert!(local.zeroed, "{what}");
++            assert!(local.zeroed && local.zeroed_by_threads, "{what}");
+             if entry == "tg_typed" {
+                 assert!(
+                     local
+@@ -280,7 +280,7 @@ fn threadgroup_memory_reads_zero_until_the_program_writes_it_through_from_querie
+             } else {
+                 assert!(local.tg.as_ref().is_some_and(|tg| !tg.regions.is_empty()));
+             }
+-            assert_eq!(workgroup_inits(&m), vec![(true, true)], "{what}");
++            assert_eq!(workgroup_inits(&m), vec![(false, false)], "{what}");
+             let res = resources(&plan, words, spec);
+             for order in [Order::Forward, Order::Reverse] {
+                 let out = run_in(&m, &res, order).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+@@ -291,12 +291,11 @@ fn threadgroup_memory_reads_zero_until_the_program_writes_it_through_from_querie
+ }
+ 
+ /// The emulated-SIMD-group variant of a kernel whose arena holds a declared array beside a
+-/// region lowers through `from_queries`: the arena, its length a specialization operation, is
+-/// null-initialized, and the exchange scratch, of a length the threadgroup's size gives, has no
+-/// initializer. A null of the scratch's type would be one too, so the scratch staying
+-/// uninitialized is the translator's choice (it writes every word it reads), not the builder's.
++/// region lowers through `from_queries`, and its threads zero the arena, its length a
++/// specialization operation: neither it nor the exchange scratch, which the emulation writes
++/// before it reads, has an initializer.
+ #[test]
+-fn the_emulated_variant_zeroes_its_arena_and_not_its_scratch() {
++fn the_emulated_variant_zeroes_its_arena_by_its_threads() {
+     let Some(bc) = assemble("tg_unwritten_simd", &unwritten(true)) else {
+         return;
+     };
+@@ -315,9 +314,8 @@ fn the_emulated_variant_zeroes_its_arena_and_not_its_scratch() {
+             crate::device::subgroup::Tier::Emulated,
+             "{what}"
+         );
+-        let mut inits = workgroup_inits(&m);
+-        inits.sort_unstable();
+-        assert_eq!(inits, vec![(false, false), (true, true)], "{what}");
++        assert!(plan.families.access.local.zeroed_by_threads, "{what}");
++        assert_eq!(workgroup_inits(&m), vec![(false, false); 2], "{what}");
+     }
+ }
+ 
+diff --git a/docs/API.md b/docs/API.md
+index 2dc331dd16cfedf3c2ad6bc7e9195bf92e57ac98..fc1aa49f5bb253affee536b49949cb71991bb2e9 100644
+--- a/docs/API.md
++++ b/docs/API.md
+@@ -839,9 +839,12 @@ through buffer arguments it reads at any index.
+   `u32` words.
+ - **Threadgroup memory before the program writes it.** A function's threadgroup memory reads zero until the program writes it: the `Workgroup` variables
+   that hold it, its threadgroup arena (declared threadgroup variables, `[[threadgroup(n)]]`
+-  arguments and an explicit imageblock) and its typed threadgroup objects, have a null
+-  initializer, in every threadgroup of every dispatch. That needs
+-  `shaderZeroInitializeWorkgroupMemory`, which Vulkan 1.3 requires; a function that uses
++  arguments and an explicit imageblock) and its typed threadgroup objects, start at zero in every
++  threadgroup of every dispatch. A kernel's threads write the zeros before its body, each its
++  share, and wait for one another at a barrier; any other function's variables have a null
++  initializer, which some drivers write far more slowly (on a Mali-G925 the median dispatch of a
++  blur kernel with 11 KiB a threadgroup took 0.57 ms with it and 0.04 ms with the threads'
++  writes). Either needs `shaderZeroInitializeWorkgroupMemory`, which Vulkan 1.3 requires; a function that uses
+   threadgroup memory on a profile without it is `Unsupported` with
+   `Feature::ZeroedThreadgroupMemory`. The translator's own `Workgroup` words have none: an
+   emulated SIMD group's exchange scratch and vote word, an object function's mesh grid, a mesh
+@@ -1497,6 +1500,8 @@ for dependency in &pipeline.dependencies {
+   in-place colour reads are the colours' tile images (`TileImageEXT` variables at `Location(c)`,
+   which no descriptor holds), read coherently, in rasterization order, with no barrier
+   (`PrecisionNote::UndefinedFetchInHelpers`), and it reads no texture slot in place.
++  An input attachment read through a `[[color(n)]]` parameter without a corresponding return
++  is stored as it was read (`StageIo::kept_colors`) where the pipeline requires it.
+ - A heap texture sampled through one of several constexpr samplers, the one a sampler handle names
+   at run time (a table of constexpr samplers read at a computed index), samples once through the
+   set-1 sampler array of the use, at the index the consumer pushes for the candidate the handle

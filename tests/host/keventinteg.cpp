@@ -73,17 +73,29 @@ void set_ready_hook(uint32_t, ReadyHook hook, uint64_t cookie) {
   g_test_hook = hook;
   g_test_cookie = cookie;
 }
-void clear_ready_hook(uint32_t) { g_test_hook = nullptr; }
+void set_ready_batch_hook(ReadyBatchHook) {}
+void clear_ready_hook(uint32_t, uint64_t) { g_test_hook = nullptr; }
 bool peek(uint32_t, uint32_t* size, uint32_t* member) {
   if (size) *size = 64;
   if (member) *member = 0x456;
   return true;
 }
-uint64_t receive_into(uint32_t, uint64_t, uint64_t, uint32_t, uint32_t* out_size) {
+uint64_t receive_into(uint32_t, uint64_t, uint64_t, uint32_t, uint32_t* out_size,
+                      uint32_t*, bool*) {
   if (out_size) *out_size = 0;
   return 0;
 }
 }  // namespace ipc
+
+namespace trap {
+void necp_route_event() {}
+bool necp_has_route_watch() { return false; }
+void necp_route_tick() {}
+}  // namespace trap
+
+namespace darwin {
+int err(int value) { return value; }
+}  // namespace darwin
 
 }  // namespace idroid
 
