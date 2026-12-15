@@ -290,7 +290,20 @@ type ids struct{ next uint64 }
 
 func (i *ids) take() uint64 { i.next++; return i.next - 1 }
 
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func dtToNodes(n *dtNode, id *ids) *regNode {
+	name := "device-tree"
+	if v, ok := n.prop("name"); ok && cstr(v) != "" {
+		name = cstr(v)
+	}
 	var props vDict
 	for _, p := range n.props {
 		if p.placeholder {
@@ -301,11 +314,19 @@ func dtToNodes(n *dtNode, id *ids) *regNode {
 			}
 			continue
 		}
+		// iBoot writes these into /chosen from the device's fuses; the firmware's static
+		// tree leaves zeroes that MobileGestalt reads as ChipID, UniqueChipID and BoardId.
+		if name == "chosen" && allZero(p.value) {
+			if f, ok := deviceFills[p.name]; ok {
+				props.set(p.name, vData(f))
+				continue
+			}
+			if f, ok := fills[p.name]; ok {
+				props.set(p.name, vData(f))
+				continue
+			}
+		}
 		props.set(p.name, vData(p.value))
-	}
-	name := "device-tree"
-	if v, ok := n.prop("name"); ok && cstr(v) != "" {
-		name = cstr(v)
 	}
 	for _, e := range added[name] {
 		props.set(e.k, e.v)
@@ -781,18 +802,18 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "7\n"
+const registryVersion = "8\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
 // where an older fwprep installed them).
-const watchRegistryVersion = "3.2\n"
+const watchRegistryVersion = "3.3\n"
 
 // The same for macOS roots.
 const macRegistryVersion = "mac-4\n"
 
 // And of an iPad's tree.
-const padRegistryVersion = "2\n"
+const padRegistryVersion = "3\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
@@ -890,7 +911,24 @@ func writeRegistryAndStamp(dir string, v value, stamp string) error {
 	if err := writeFileAtomic(filepath.Join(dir, registryFile), serializeRegistry(v)); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(dir, registryStamp), []byte(stamp))
+	if err := writeFileAtomic(filepath.Join(dir, registryStamp), []byte(stamp)); err != nil {
+		return err
+	}
+	// MobileGestalt caches its answers (ChipID, UniqueChipID, BoardId, serial) on disk; drop
+	// the cache when the registry changes so the next boot reads the new values.
+	clearMobileGestaltCache(filepath.Clean(filepath.Join(dir, "..", "..", "..", "..")))
+	return nil
+}
+
+func clearMobileGestaltCache(root string) {
+	caches := []string{
+		filepath.Join(root, "private/var/mobile/Library/Caches/com.apple.MobileGestalt.plist"),
+	}
+	groups, _ := filepath.Glob(filepath.Join(root, "private/var/containers/Shared/SystemGroup/*/Library/Caches/com.apple.MobileGestalt.plist"))
+	caches = append(caches, groups...)
+	for _, path := range caches {
+		_ = os.Remove(path)
+	}
 }
 
 func writeFileAtomic(path string, data []byte) error {

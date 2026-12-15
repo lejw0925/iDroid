@@ -620,3 +620,55 @@ func readRegistryBytes(b []byte) (value, error) {
 	r := registryReader{data: b[4:]}
 	return r.value(0)
 }
+
+func TestChosenIdentityFilledFromTemplate(t *testing.T) {
+	tree := func(model string) *dtNode {
+		return &dtNode{
+			props: []dtProp{{name: "model", value: []byte(model + "\x00")}},
+			children: []*dtNode{{props: []dtProp{
+				{name: "name", value: []byte("chosen\x00")},
+				{name: "chip-id", value: u32(0)},
+				{name: "unique-chip-id", value: u64(0)},
+				{name: "board-id", value: u32(0)},
+			}}},
+		}
+	}
+	var find func(n *regNode) *regNode
+	find = func(n *regNode) *regNode {
+		if n.name == "chosen" {
+			return n
+		}
+		for _, c := range n.children {
+			if f := find(c); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	get := func(model, key string) []byte {
+		n := find(buildRegistry(tree(model), false))
+		if n == nil {
+			t.Fatalf("%s: no chosen", model)
+		}
+		v, i := n.props.get(key)
+		if i < 0 {
+			t.Fatalf("%s: no %s", model, key)
+		}
+		return []byte(v.(vData))
+	}
+	if got := get("iPhone14,7", "chip-id"); !bytes.Equal(got, u32(0x8110)) {
+		t.Errorf("phone chip-id = %x, want 8110", got)
+	}
+	if got := get("iPhone14,7", "unique-chip-id"); !bytes.Equal(got, u64(0x001A2B3C4D5E6F70)) {
+		t.Errorf("phone unique-chip-id = %x", got)
+	}
+	if got := get("iPhone14,7", "board-id"); !bytes.Equal(got, u32(0x0E)) {
+		t.Errorf("phone board-id = %x, want 0e", got)
+	}
+	if got := get("Watch7,1", "chip-id"); !bytes.Equal(got, u32(0x8310)) {
+		t.Errorf("watch chip-id = %x, want 8310", got)
+	}
+	if got := get("iPad14,1", "board-id"); !bytes.Equal(got, u32(0x04)) {
+		t.Errorf("iPad board-id = %x, want 04", got)
+	}
+}
