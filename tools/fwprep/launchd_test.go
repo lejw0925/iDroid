@@ -261,7 +261,7 @@ func TestJobUpgradesPreparedLaunchdPolicy(t *testing.T) {
 // v12 intelligentroutingd and generativeexperiencesd, v13 kept the iPad's fairplayd.A2, v14
 // the App Store's daemons, and v15 duetexpertd and mobileassetd.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v8\n", "p1-2-v9\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v8\n", "p1-2-v9\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -310,6 +310,7 @@ func repruneOldRoot(t *testing.T, stamp string) {
 		"com.apple.amsaccountsd", "com.apple.appstored", "com.apple.itunesstored",
 		"com.apple.jetpackassetd", "com.apple.duetexpertd", "com.apple.mobileassetd",
 	}
+	onDemand = append(onDemand, accountServiceLabels...)
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	original := map[string]any{
 		chronodKey: map[string]any{
@@ -1535,7 +1536,7 @@ func TestEnsureMacDNSJob(t *testing.T) {
 				"Label":            "com.apple.mDNSResponder.reloaded",
 				"ProgramArguments": []any{"/usr/sbin/mDNSResponder"},
 				"MachServices": map[string]any{
-					"com.apple.dnssd.service":        true,
+					"com.apple.dnssd.service":         true,
 					"com.apple.mDNSResponder.control": true,
 				},
 			},
@@ -2042,5 +2043,55 @@ func TestLocationJob(t *testing.T) {
 	}
 	if _, ok := read()[locationJobKey]; ok {
 		t.Fatal("the location job stayed without its daemon")
+	}
+}
+
+func TestWatchKeepsAccountServicesDisabled(t *testing.T) {
+	jobs := make(map[string]any)
+	for _, label := range accountServiceLabels {
+		jobs["/System/Library/LaunchDaemons/"+label+".plist"] = map[string]any{
+			"Label": label, "MachServices": map[string]any{label: true},
+		}
+	}
+	pruneLaunchdDocFor(map[string]any{"LaunchDaemons": jobs}, true)
+	if len(jobs) != 0 {
+		t.Fatalf("watch kept account jobs: %v", jobs)
+	}
+	phone := map[string]any{"LaunchDaemons": map[string]any{
+		"/System/Library/LaunchDaemons/com.apple.akd.plist": map[string]any{
+			"Label": "com.apple.akd", "RunAtLoad": true,
+			"MachServices": map[string]any{"com.apple.akd": true},
+		},
+	}}
+	pruneLaunchdDocFor(phone, false)
+	job := phone["LaunchDaemons"].(map[string]any)["/System/Library/LaunchDaemons/com.apple.akd.plist"].(map[string]any)
+	if job["RunAtLoad"] != nil || job["MachServices"] == nil {
+		t.Fatalf("phone did not make akd on-demand: %#v", job)
+	}
+	for _, watch := range []bool{true, false} {
+		db := t.TempDir()
+		overrides := map[string]any{}
+		for _, label := range accountServiceLabels {
+			overrides[label] = true
+		}
+		if err := writePlist(filepath.Join(db, "disabled.plist"), overrides); err != nil {
+			t.Fatal(err)
+		}
+		if err := disableDaemons(db, watch); err != nil {
+			t.Fatal(err)
+		}
+		var disabled map[string]any
+		raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range accountServiceLabels {
+			if got := disabled[label] == true; got != watch {
+				t.Errorf("watch=%t: %s disabled=%t", watch, label, got)
+			}
+		}
 	}
 }
