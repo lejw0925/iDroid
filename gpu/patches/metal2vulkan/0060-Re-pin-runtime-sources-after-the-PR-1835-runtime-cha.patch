@@ -1,0 +1,17 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iDroid <idroid@localhost>
+Date: Tue, 15 Dec 2026 14:15:34 +0800
+Subject: [PATCH] Re-pin runtime sources after the PR 1835 runtime changes
+
+Signed-off-by: iDroid <idroid@localhost>
+---
+ crates/metal2vulkan-validation/runtime-sources.sha256 | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/metal2vulkan-validation/runtime-sources.sha256 b/crates/metal2vulkan-validation/runtime-sources.sha256
+index b726ca0e28377754d2354000a30b3eb301aad405..bfe926a3d5eea874494533e42bd0adda6d4a443a 100644
+--- a/crates/metal2vulkan-validation/runtime-sources.sha256
++++ b/crates/metal2vulkan-validation/runtime-sources.sha256
+@@ -1 +1 @@
+-6b08bfb5b3acdf674b76d2f40daab74eb79016651102ba3a18bd316496d8f485
++9386e50588c93e8f6295a216722a81e0d270503f4c56689533a0b5c6a264d906

@@ -242,20 +242,20 @@ index 0000000000000000000000000000000000000000..9648141bd59d89daa6b5be84a4fd9b8d
 +    }
 +}
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index ab62527e52d742c993ccb3b77bd18635d7ceca60..34dcec47757cc82d01d12c537268d9e3095e3e00 100644
+index a504fe69d49e3200fcdc370b31aa57a17ce601b3..ab62527e52d742c993ccb3b77bd18635d7ceca60 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
 @@ -60,7 +60,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2438;
-+pub const SEMANTICS_VERSION: u32 = 2439;
+-pub const SEMANTICS_VERSION: u32 = 2437;
++pub const SEMANTICS_VERSION: u32 = 2438;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
-index 79f73a3f61682137141fe014b2e356397cd5b213..954d905f7f9abe01dec3e9738f658924d87f5330 100644
+index 1b61a624f74f5fd07c00a49dd5ef46dae21b7950..fa8706daba11fec9666fb22cf845bcb970ad2122 100644
 --- a/crates/metal2vulkan/src/lower/emit.rs
 +++ b/crates/metal2vulkan/src/lower/emit.rs
 @@ -258,15 +258,6 @@ enum Invariant {
