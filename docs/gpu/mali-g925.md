@@ -924,6 +924,25 @@ which buffer reflects the gesture. The Android `screencap` utility aborted
 after the seventh swipe. This ended the capture series and the iDroid
 processes continued through that swipe.
 
+#### Panel swipe timing after the December upstream merge
+
+Seven panel-link swipes on APK 678 nominally lasting 500 ms reached the guest
+in 664–714 ms. Relative sleeps accumulated the Mac's wake-up delay across all
+31 moves. Scheduling them against one monotonic start brought four repeat
+captures to 504–505 ms. Within their touch windows, presentation ranged from
+95.8 to 106.5 FPS with P95 intervals of 16.6–24.9 ms. The changed input timing
+makes these captures unsuitable for attributing a rendering speedup.
+
+In the first four scheduler traces, SpringBoard's main thread spent 0.3–1.8 ms
+runnable off CPU before the first swap queued. The three longer windows before
+that swap were 33–41 ms and included 11–20 ms running and 19–21 ms sleeping.
+The follow-up blocked-reason trace did not identify what those sleeps waited
+for. The fixed-duration captures put the first post-touch swap at 18–57 ms
+and its ready timestamp at 34–74 ms after touch-down. That swap and the first
+SurfaceFlinger timestamp are separate observations. Android's crash buffer
+had no new entries, and normal boot resumed after the diagnostic capture.
+Local traces are in `work/vivo/first-swap/`.
+
 #### Android touch batching on Vivo
 
 A test APK kept version 282's native libraries and replaced only

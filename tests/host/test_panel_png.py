@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Decode panel screenshots offline, without a device or a PNG dependency."""
+"""Check panel PNG encoding and swipe timing without a device."""
 
 import random
+import socket
 import struct
 import sys
 import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import panel
 from panel import write_png
 
 
@@ -60,6 +63,36 @@ class PanelPngTest(unittest.TestCase):
         width, height = 128, 577
         rgba = random.Random(521).randbytes(width * height * 4)
         self.assertGreater(self.check_png(width, height, rgba), 1)
+
+
+class PanelSwipeTest(unittest.TestCase):
+    def test_late_wakeups_do_not_accumulate_over_the_swipe(self):
+        elapsed = 0.0
+
+        def monotonic():
+            return elapsed
+
+        def sleep(delay):
+            nonlocal elapsed
+            elapsed += delay + 0.004
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(1)
+            with patch.dict("os.environ", {"IDROID_PANEL_PORT": str(listener.getsockname()[1])}), \
+                 patch.object(panel.time, "monotonic", monotonic), \
+                 patch.object(panel.time, "sleep", sleep):
+                panel.main(["swipe", "0", "0.5", "1", "0.5", "0.064"])
+            with listener.accept()[0] as receiver:
+                receiver.settimeout(1)
+                with receiver.makefile("rb") as stream:
+                    packets = [struct.unpack("<3I2f", stream.read(20)) for _ in range(6)]
+        self.assertEqual([(p[2], p[3], p[4]) for p in packets], [
+            (0, 0, 0.5), (1, 0.25, 0.5), (1, 0.5, 0.5),
+            (1, 0.75, 0.5), (1, 1, 0.5), (2, 1, 0.5),
+        ])
+        self.assertAlmostEqual(elapsed, 0.122)  # 64 ms + one late wakeup + the CLI's final wait
 
 
 if __name__ == "__main__":

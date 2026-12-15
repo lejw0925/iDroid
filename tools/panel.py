@@ -229,9 +229,12 @@ def main(argv):
                 dur = float(argv[i])
                 i += 1
             steps = max(2, int(dur / 0.016))
+            start = time.monotonic()
             touch(s, 0, x1, y1)
             for k in range(1, steps + 1):
-                time.sleep(dur / steps)
+                delay = start + dur * k / steps - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
                 touch(s, 1, x1 + (x2 - x1) * k / steps, y1 + (y2 - y1) * k / steps)
             touch(s, 2, x2, y2)
             acted = True
