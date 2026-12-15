@@ -48,6 +48,29 @@ Replaced the local imageblock-only clear with upstream PR 1832's kernel-wide coo
 
 On the Vivo, the Home Screen boots with the rebuilt GPU library, `metaltri` exits 0, the context stress script completed its runs including the killed-context case, and the Android crash buffer had no iDroid entries with 183 guest processes alive. Presentation measurements: Home Screen swipe (20 repeats) 117.2 FPS over 21.3 s, 8.3 ms median, 8.4 ms P95, 16.6 ms P99, 99.9 ms max, 0 intervals ≥100 ms, 8 intervals ≥24 ms; Settings scroll 110.5 FPS over 6.3 s, 13.9 ms P95, 116.5 ms max, 1 interval ≥100 ms (was 102.5 FPS / 16.6 ms P95 / 2 intervals ≥100 ms with PR 1941 alone); App Library scroll 55.7 FPS over 11.3 s, 16.7 ms median, 33.3 ms P95, 4 intervals ≥24 ms; Today View scroll 51.3 FPS over 5.0 s, 16.6 ms median, 41.6 ms P95, 224.7 ms max, 2 intervals ≥100 ms; Control Center open/close 56.9 FPS over 4.3 s, 8.3 ms median, 33.3 ms P95, 507.8 ms max, 4 intervals ≥100 ms, while `gpu-host` measured about 7.8 ms of GPU work per command buffer and about 733 compute encoders per second during the sequence. These are short single captures; 120 FPS presentation in Today View/Control Center/App Library and transition tails remain open.
 
+## 2026-12-15 display commit deadline (upstream PR 1857)
+
+Adapted PianoEthan's [PR #1857](https://github.com/tiann/iDroid/pull/1857), commit `3c9de1574cfe9bd732533f51923171bdac77c6e4`. Each paced display transaction now records its absolute commit deadline. A later frame consumes that existing budget, capped by the interaction's end. A frame arriving after the deadline proceeds immediately. The callback ticket still isolates late commits, and MOVE/matched-rate lift preserve the pending transaction.
+
+`tests/host/displaypacetest.c` runs the real display implementation with controlled clock, wait and transaction boundaries. On the Vivo, the old source failed the slow-frame assertion; the fixed source passed. It also checks early arrival, interaction cutoff, MOVE/lift, late callback isolation, pacing cancellation and queued frame/control-packet handling. `scripts/test-host.sh` builds and runs this Android-only test alongside the existing host suite, which passed on the Vivo. `scripts/build-apk.sh` built version `0.8-166-gcb1fe2a-dirty` (677), SHA-256 `cc48b036ea2492016bcd850053e6c7b25c4803418691f034a201089d8b9b0a50`. Of the packaged libraries and assets, only `libidroidpanel.so` differs from APK 676. It was installed with `adb install -r`.
+
+These captures use SurfaceFlinger presentation timestamps with GPU tracing disabled. Home Screen uses `drag.sh home 20`, Settings `settings 8`, and App Library `library 14`. The first Home Screen baseline overlapped host tests; the table uses the subsequent isolated baseline.
+
+| Workload | APK | Duration | FPS | P95 | P99 | Maximum | Intervals ≥24 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Home Screen | 676 | 21.3 s | 117.7 | 8.4 ms | 16.6 ms | 99.9 ms | 3 |
+| Home Screen | 677 | 21.3 s | 117.3 | 8.4 ms | 16.6 ms | 108.2 ms | 4 |
+| Settings | 676 | 8.4 s | 111.0 | 16.6 ms | 25.0 ms | 41.6 ms | 16 |
+| Settings | 677 | 8.6 s | 111.9 | 8.5 ms | 16.7 ms | 149.8 ms | 7 |
+| App Library | 676 | 22.3 s | 48.8 | 33.3 ms | 58.3 ms | 83.3 ms | 474 |
+| App Library | 677 | 20.2 s | 54.7 | 33.3 ms | 49.9 ms | 91.5 ms | 344 |
+
+All captures had complete latency-history coverage. The Home Screen and candidate Settings maxima occurred at the first recorded interval. Home Screen GPU temperatures rose from 59.2 to 87.9 °C on 676 and 62.8 to 88.0 °C on 677, ending at GPU severity 3. App Library started at 52.6 and 53.4 °C and ended at 76.8 and 76.1 °C respectively, with GPU severity 0 throughout those endpoints. These single captures show the measured distributions; repeated alternating runs are still needed to attribute a sustained FPS gain. App Library and transition tails remain short of the 120 FPS target.
+
+Screenshots confirmed the App Library category grid before and after scrolling and after Android Home/reentry. The Android app (PID 21694), GPU host (23530) and backboardd (23865) retained their PID/start-time identities across that reentry. The final Android crash buffer was empty, and the restarted GPU host emitted zero `m2v-passes` lines. Local APKs, presentation/thermal samples and process checks are under `work/vivo/pace-deadline/`.
+
+The preceding pass trace was fully parsed: 227 sampled command buffers, 1,621 intervals (1,158 render and 463 compute), 522.089 ms of summed interval time, with no unknown durations, truncation, malformed intervals or recorded encoder interruptions. The two longest command buffers took 10.666 and 10.468 ms; their full-screen `Load` render intervals summed to 5.225 and 4.416 ms, plus 2.305 and 2.445 ms for the 150×320 downsample respectively. These samples identify expensive GPU work; a sampled command buffer is not a display frame, and its intervals include GPU stalls.
+
 ## Device and firmware
 
 - Device V2419A, Vivo X200 Pro mini, Android 15, MT6991, Mali-G925-Immortalis MC12, vendor Vulkan r49p1.

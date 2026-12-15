@@ -60,6 +60,11 @@ if [ -x "$CXX" ]; then
     tests/host/framehinttest.cpp -ldl -o build/host/framehinttest
   "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 -static \
     tests/host/vulkanadapttest.c -o build/host/vulkanadapttest
+  if [ "$TARGET" != local ]; then
+    "$(dirname "$CXX")/clang" --target=aarch64-linux-android33 -std=gnu11 -O2 \
+      -ffunction-sections -fdata-sections -Wl,--gc-sections \
+      tests/host/displaypacetest.c -landroid -lnativewindow -llog -ldl -o build/host/displaypacetest
+  fi
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
     tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o build/host/iosurfacetest
   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
@@ -219,6 +224,8 @@ adb shell /data/local/tmp/idroid/signtest
 adb shell /data/local/tmp/idroid/framehinttest
 adb push -q build/host/vulkanadapttest /data/local/tmp/idroid/ >/dev/null
 adb shell /data/local/tmp/idroid/vulkanadapttest
+adb push -q build/host/displaypacetest /data/local/tmp/idroid/ >/dev/null
+adb shell /data/local/tmp/idroid/displaypacetest
 adb shell /data/local/tmp/idroid/iosurfacetest
 adb shell /data/local/tmp/idroid/plainformtest
 adb shell /data/local/tmp/idroid/regiontest
