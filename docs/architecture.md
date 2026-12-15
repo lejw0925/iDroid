@@ -253,6 +253,9 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   the root; the guest daemon `dev.idroid.installd` (`guest/installer/idroid-installd.m`)
   creates its containers, moves it in, and triggers an app database rebuild so it appears on
   the last Home Screen page. Only unencrypted apps run (App Store downloads are encrypted).
+  The installer preserves interrupted transactions and ad-hoc signs unsigned arm64 binaries.
+  A scene-based arm64 smoke IPA was installed, opened, relaunched with its launch counter intact,
+  and covered with an older version on the Vivo V2419A.
 
 ## Guest networking
 
